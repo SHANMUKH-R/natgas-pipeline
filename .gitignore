@@ -221,3 +221,6 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Local copies of source files (originals live in the shared Drive folder)
+data/

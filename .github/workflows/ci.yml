@@ -1,0 +1,45 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Format check + lint (Python)
+        run: make check-py
+
+      - name: Lint SQL
+        run: make sql-lint
+
+      - name: Unit tests
+        run: make test-unit
+
+  # Integration tests touch the shared Supabase database. They only run when the
+  # repo has the PG* secrets set (Settings -> Secrets and variables -> Actions).
+  integration:
+    runs-on: ubuntu-latest
+    needs: check
+    if: github.event_name == 'push' && vars.RUN_INTEGRATION == 'true'
+    env:
+      PGHOST: ${{ secrets.PGHOST }}
+      PGPORT: ${{ secrets.PGPORT }}
+      PGDATABASE: ${{ secrets.PGDATABASE }}
+      PGUSER: ${{ secrets.PGUSER }}
+      PGPASSWORD: ${{ secrets.PGPASSWORD }}
+      PGSSLMODE: require
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - run: make test-integration
