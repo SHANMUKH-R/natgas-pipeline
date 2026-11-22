@@ -1,0 +1,9 @@
+# Owners are auto-requested as reviewers on PRs that touch their paths.
+# Later lines win. Replace the commented lines with teammates' GitHub usernames.
+
+*                       @SHANMUKH-R
+
+# **/eia*               @<grace-github>
+# **/noaa*              @<sravana-github>
+# **/kalshi*            @<rohan-github>
+# **/polymarket*        @<rohan-github>
