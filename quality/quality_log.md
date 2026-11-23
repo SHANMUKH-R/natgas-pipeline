@@ -53,6 +53,22 @@ cluster on 2026-11-23: Kalshi 8 events / 330 markets / 7,597 daily candles (2026
 | PM-1 | Request fails, is not JSON, or lacks the field we read (`events`, `markets`, `candlesticks`, `history`) | critical | 0 failures; every call HTTP 200 | The job stops and stores nothing |
 | PM-2 | Kalshi settled events come back with no nested markets | recoverable | 5 of 8 events (Apr-Aug 2026), 200 of 330 markets | Their markets and candles are fetched from the `/historical` endpoints; logged as `kalshi_event_without_nested_markets` |
 | PM-3 | Polymarket `clobTokenIds` arrives as a JSON list written as text | critical if not parseable | 808 of 808 parse | Parsed to get the "Yes" token; unparseable text stops the job |
-| PM-4 | Empty Polymarket daily price histories: closed markets with real trading (e.g. "hit (LOW) $2.60 Week of April 13 2026", about $3.8k volume) where `interval=max&fidelity=1440` returns no points, while `startTs`/`endTs` with `fidelity=60` returns hourly points | recoverable | 38 of 808 markets | Stored as returned and logged as `polymarket_empty_price_history`; an hourly fallback fetch will be added with `pm-clean` |
+| PM-4 | Empty Polymarket daily price histories: closed markets with real trading (e.g. "hit (LOW) $2.60 Week of April 13 2026", about $3.8k volume) where `interval=max&fidelity=1440` returns no points, while `startTs`/`endTs` with `fidelity=60` returns hourly points | recoverable | 38 of 808 markets | Stored as returned and logged as `polymarket_empty_price_history`; an hourly fallback fetch (`startTs`/`endTs`, `fidelity=60`) is planned for Milestone 3 |
 | PM-5 | Open markets change every day (new candle / price point, live prices inside the events page) and their URLs contain "now" | recoverable | 40 open Kalshi markets; re-run right after the first load: Kalshi events 1 stored / historical 0 stored, 5 unchanged / candles 0 stored, 330 unchanged; Polymarket search 3 stored, 2 unchanged / prices 18 stored, 790 unchanged (the stored ones are pages and open markets whose live prices or newest point changed between the runs) | Versions are keyed by endpoint + market, not URL; a changed response is a new version, unchanged ones are skipped; nothing deleted |
 | PM-6 | Search pages may repeat events or include non-natural-gas events | recoverable | 0 repeats, 0 off-topic | Pages stored whole; the ingest keeps the first copy of a repeated event; silver filters and de-duplicates |
+
+Silver (`silver/jobs/pm_clean.py`, checks `quality/pm_checks.py`). Results below are from the
+test load into `scratch_rohan` on 2026-11-23 (205 events, 1,134 markets, 13,390 daily prices;
+a second run upserted the same counts).
+
+| ID | Check / issue | Severity | Result | Handling |
+|---|---|---|---|---|
+| PM-7 | Silver matches what the job built; every market has its event, every price its market | critical | 205 / 1,134 / 13,390 rows as built; 0 orphans | The job exits 1 if these differ |
+| PM-8 | Polymarket threshold and HIGH/LOW exist only in the question text; outcome lists arrive as JSON text | critical if unreadable | 646 of 646 touch markets parsed; all lists parse | Regex `hit (HIGH|LOW) $X`; an unparseable question or list stops the job |
+| PM-9 | Three different bet rules: Polymarket touch, Kalshi close above, Polymarket daily Up/Down (158 markets, outcomes Up/Down, no threshold) | recoverable (design) | close_above 330, touch 646, up_down 158 | `rule_type` column; never compare across rules without it. Markets settle on front-month futures, not Henry Hub spot |
+| PM-10 | Live and historical Kalshi candles name the price field differently (`close_dollars` vs `close`) | recoverable | 200 historical markets | Parser reads either name |
+| PM-11 | Kalshi days with quotes but no trade | recoverable | 6,092 of 7,551 Kalshi days (80.7%); 77 of 330 Kalshi markets never traded | Priced at the bid/ask midpoint, `price_source = bid_ask_mid`; analysis can filter |
+| PM-12 | Polymarket histories start at exactly 0.50 (default before trading) | recoverable | 319 of 764 histories | Kept as published; exclude the first 0.50 point in analysis |
+| PM-13 | Empty Polymarket histories; closed market without a clean 0/1 result | recoverable | 40 markets without prices; 1 closed market unresolved | No price rows; `resolved_yes` NULL rather than guessed |
+| PM-14 | Last daily probability points the other way to the result | recoverable | Kalshi 3 of 232; Polymarket 81 of 746 | Mostly the final move came after the day's snapshot; noted as a limit of daily data |
+| PM-15 | Time zones: API times in UTC, rules in Eastern time | recoverable | all prices | `price_date` is the Eastern-time date; several points on one day keep the last |
