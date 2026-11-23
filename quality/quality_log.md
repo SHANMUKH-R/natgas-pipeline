@@ -38,3 +38,21 @@ Results below are from the first full load into the shared database on 2026-11-2
 | CFTC-10 | Crop-year split columns (`_old`, `_other`) | recoverable (design) | 0 of 2,134 records where any of the 34 `_old` fields differs from its `_all` twin; `open_interest_other` is 0 in every record | They only matter for agricultural contracts, so silver leaves them out; they stay in bronze |
 | CFTC-11 | Release date is not in the feed, and CFTC published some reports weeks late | recoverable (design) | Only the as-of date is published. 37 of the 1,067 weekly reports (74 rows) were not published on the normal Friday: government shutdowns in Oct 2013 (5 reports), Dec 2018 to Feb 2019 (10) and Oct to Dec 2025 (12), the Feb to Mar 2023 reporting outage (7), and 3 one-off shifts (an office closure in Jan 2025, two holiday weeks in Dec 2025). The Friday rule was up to 50 days early for these | `release_date_est` is the Friday of the report week (`release_date_basis = weekly_schedule`, 2,060 rows) except for the late weeks, which take the date in `silver/reference/cftc_release_overrides.csv`, one CFTC notice per row: `cftc_notice` where CFTC stated the date (48 rows), `cftc_notice_derived` where it stated only a catch-up pattern (26 rows, set so they are never early). These are CFTC's published schedules, not confirmed timestamps. The `cftc_release_basis` check logs the counts after every load. Ordinary holiday weeks still use the Friday rule and can be 1 to 3 days early (13 estimated Fridays fall on a fixed-date federal holiday) |
 | CFTC-12 | Silver matches bronze | critical | 2,134 silver rows = 2,134 bronze records; 0 silver rows without a bronze record | The silver job exits 1 if these differ |
+
+## Kalshi / Polymarket prediction markets (Rohan)
+
+Bronze = MongoDB Atlas `gas_project` (see `bronze/tables/pm_mongo_collections.md`). Ingest jobs:
+`bronze/jobs/kalshi_ingest.py`, `bronze/jobs/polymarket_ingest.py`. Results below are from the
+first full pull on 2026-11-21 (Kalshi 8 events / 330 markets / 2,723 daily candles from live +
+historical; Polymarket 197 natural gas events / 804 markets / 5,839 daily price points) and the
+dry runs on 2026-11-23 (Kalshi 8 / 330; Polymarket 198 / 808). Silver-stage issues are added
+with `silver/jobs/pm_clean.py`.
+
+| ID | Check / issue | Severity | Result | Handling |
+|---|---|---|---|---|
+| PM-1 | Request fails, is not JSON, or lacks the field we read (`events`, `markets`, `candlesticks`, `history`) | critical | 0 failures; every call HTTP 200 | The job stops and stores nothing |
+| PM-2 | Kalshi settled events come back with no nested markets | recoverable | 5 of 8 events (Apr-Aug 2026), 200 of 330 markets | Their markets and candles are fetched from the `/historical` endpoints; logged as `kalshi_event_without_nested_markets` |
+| PM-3 | Polymarket `clobTokenIds` arrives as a JSON list written as text | critical if not parseable | 804 of 804 parse | Parsed to get the "Yes" token; unparseable text stops the job |
+| PM-4 | Empty Polymarket price histories (new or untraded markets) | recoverable | 40 of 804 markets | Stored as returned; logged as `polymarket_empty_price_history`; silver leaves them out |
+| PM-5 | Open markets change every day (new candle / price point) and their URLs contain "now" | recoverable | 40 open Kalshi markets on 2026-11-21 | Versions are keyed by endpoint + market, not URL; a changed response is a new version, unchanged ones are skipped; nothing deleted |
+| PM-6 | Search pages may repeat events or include non-natural-gas events | recoverable | 0 repeats, 0 off-topic in the 2026-11-21 pull | Pages stored whole; the ingest keeps the first copy of a repeated event; silver filters and de-duplicates |
