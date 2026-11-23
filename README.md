@@ -51,8 +51,8 @@ make test
 
 | Area | Owner |
 |------|-------|
-| CFTC, database, architecture, merges | Shanmukh |
+| CFTC positions (natural gas + WTI), database, architecture, merges | Shanmukh |
 | EIA | Grace |
 | NOAA + shared calendar | Sravana |
 | Kalshi / Polymarket + MongoDB, PM | Rohan |
-| WTI price + WTI positions | **unassigned** |
+| WTI price | **unassigned** |

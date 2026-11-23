@@ -27,6 +27,7 @@ bronze/tables/      table definitions for the raw layer
 bronze/jobs/        ingestion jobs: source -> bronze
 silver/tables/      table definitions for the cleaned layer
 silver/jobs/        cleaning/transform jobs: bronze -> silver
+silver/reference/   small reviewed lookup files a silver job reads (each row cites its source)
 gold/tables/        serving tables
 gold/jobs/          silver -> gold jobs
 quality/            quality log + quality checks
