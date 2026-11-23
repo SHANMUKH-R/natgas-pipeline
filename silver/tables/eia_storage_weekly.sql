@@ -1,0 +1,44 @@
+-- silver.eia_storage_weekly
+-- Built by silver/jobs/eia_clean.py from bronze.eia_series_raw (latest loaded version of each
+-- record only).
+--
+-- One row per region and week:
+--   week_ending         the day the inventory was measured (EIA "period"), normally a Friday
+--   region              'lower_48' (EIA series NW2_EPG0_SWO_R48_BCF); regions can be added later
+--   working_gas_bcf     working gas in underground storage, billion cubic feet. NULL when EIA
+--                       published the week without a value.
+--   release_date_est    the day EIA published the number. Use this, not week_ending, when
+--                       lining storage up with prices (no look-ahead).
+--   release_date_basis  how release_date_est was set:
+--                       'weekly_schedule'  the normal rule: the first Thursday after
+--                                          week_ending (= week_ending + 6 days for a Friday)
+--                       Holiday weeks, when EIA moves the report by a day, still use this rule
+--                       and can be a day off (see the quality log).
+--   unit                the unit text EIA publishes for the series
+--
+-- Safe to re-run: CREATE ... IF NOT EXISTS only, never DROP.
+
+CREATE TABLE IF NOT EXISTS silver.eia_storage_weekly (
+    week_ending DATE NOT NULL,
+    region TEXT NOT NULL,
+    series_id TEXT NOT NULL,
+    working_gas_bcf NUMERIC,
+    release_date_est DATE NOT NULL,
+    release_date_basis TEXT NOT NULL DEFAULT 'weekly_schedule',
+    unit TEXT NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    CONSTRAINT eia_storage_weekly_pk PRIMARY KEY (week_ending, region),
+    CONSTRAINT eia_storage_weekly_series_ck CHECK (
+        series_id = 'NW2_EPG0_SWO_R48_BCF' AND region = 'lower_48'
+    ),
+    CONSTRAINT eia_storage_weekly_value_ck CHECK (working_gas_bcf > 0),
+    CONSTRAINT eia_storage_weekly_release_ck CHECK (
+        release_date_basis = 'weekly_schedule'
+        AND release_date_est > week_ending
+        AND release_date_est - week_ending <= 7
+        AND EXTRACT(ISODOW FROM release_date_est) = 4
+    )
+);
+
+COMMENT ON TABLE silver.eia_storage_weekly IS
+'EIA weekly working gas in underground storage, typed, with an estimated release date.';

@@ -16,6 +16,28 @@ Results below are from the first full load on 2026-11-22 (85 files, 2010-01-01 t
 | NOAA-4 | Current-year files change daily, so each run reloads them as a new version | recoverable | Re-run with no NOAA change: 0 new lines, 85 files skipped | Bronze keeps every version (grows by ~146 lines per day of updates); silver reads only the latest version of each file |
 | NOAA-5 | Gaps in the daily series; latest day lags the run date | recoverable | 0 missing days in all 11 series; data ends 2026-11-20 on a 2026-11-22 run | `noaa_date_gaps` check logs any gap; silver row count must equal regions x days in bronze (critical, passes: 67,848 = 67,848) |
 
+## EIA prices and storage
+
+Checks: `quality/eia_checks.py`, run automatically after every bronze and silver load. The ingest
+job also stops if the records fetched for a series do not equal the total the API reports for it.
+Results below are from the first full load on 2026-11-23 (18,685 records: Henry Hub spot 7,508
+days, 1997-01-07 to 2026-11-17; WTI spot 10,296 days, 1986-01-02 to 2026-11-17; Lower 48 storage
+881 weeks, 2010-01-01 to 2026-11-13).
+
+| ID | Check / issue | Severity | Result | Handling |
+|---|---|---|---|---|
+| EIA-1 | Types: the API sends every period and value as text | critical if unreadable | 18,684 of 18,684 published values are numbers; 0 periods that are not a `YYYY-MM-DD` date | Bronze keeps the text; silver stores DATE and NUMERIC. A value or period that cannot be read stops the silver job |
+| EIA-2 | Missing values: a day published without a price | recoverable | 1 of 7,508 Henry Hub days (2018-01-05); 0 WTI days; 0 storage weeks | Row kept with a NULL price; never filled in or interpolated |
+| EIA-3 | Negative price | recoverable | 1 WTI day: -36.98 on 2020-04-20 | Real (the day the May 2020 futures contract went negative); kept as published. Silver only requires natural gas to be above zero |
+| EIA-4 | Extreme daily moves (more than 50% from the previous day) | recoverable | Henry Hub 16 days in 8 episodes: Feb 2003, Jan 2018, Oct 2020, Feb 2021 (3.76 to 23.86 in four trading days), Jan 2024, Nov 2024, Jan 2025, Jan to Feb 2026 (all-time high 30.72 on 2026-01-23). WTI 2 days (2020-04-20, 2020-04-22) | Kept as published: these are the events the project studies. The days are listed after every load so a bad feed value would stand out |
+| EIA-5 | Daily series have no rows for weekends, holidays and market closures | recoverable | 0 weekend rows. Henry Hub: 283 weekdays without a row in 30 years (140 of them from 2010 on); one gap longer than 5 days, 2005-09-22 to 2005-10-07 (15 days, after Hurricane Rita). WTI: 368 weekdays without a row in 41 years (163 from 2010 on), no gap longer than 5 days | No rows are invented; joins use the trading days that exist. `eia_daily_gaps` logs the counts and where the last long gap ends |
+| EIA-6 | Storage weeks: weekday and spacing | recoverable | 881 weeks, all ending on a Friday, all 7 days apart, 0 missing weeks | Logged after every load; a week that does not end on a Friday is kept and counted |
+| EIA-7 | Storage release date is not in the feed | recoverable (design) | Only the week-ending date is published. All 881 weeks use the normal rule | `release_date_est` is the first Thursday after the week ends (`release_date_basis = weekly_schedule`). EIA moves the report in some holiday weeks (the week ending 2026-11-20 is published on Wednesday 2026-11-25), so the estimate can be a day off there; a reviewed override file like the CFTC one is the next step |
+| EIA-8 | Duplicates and revised records | recoverable | 0 records sharing a series and period. Re-run with no EIA change: 0 records loaded, 18,685 skipped | Each record is hashed; an unchanged one is skipped, a revised one is appended as a new version and silver reads only the latest |
+| EIA-9 | Three series, three units | critical | `$/MMBTU` (Henry Hub), `$/BBL` (WTI), `BCF` (storage), one unit per series in every record | The unit is checked per series; a different unit stops the job, because it would mean the number changed meaning |
+| EIA-10 | The series lag the run date | recoverable | On the 2026-11-23 run: prices end 2026-11-17 (6 days old), storage ends 2026-11-13 (10 days old) | `eia_freshness` logs the last period per series and warns when one is more than 14 days old |
+| EIA-11 | Silver matches bronze | critical | 17,804 price rows = 17,804 bronze records; 881 storage rows = 881; 1 NULL = 1 missing value; 0 silver rows without a bronze record | The silver job exits 1 if these differ |
+
 ## CFTC trader positions (Shanmukh)
 
 Checks: `quality/cftc_checks.py`, run automatically after every bronze and silver load. The ingest
