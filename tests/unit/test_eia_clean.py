@@ -63,7 +63,7 @@ def test_storage_week_gets_a_release_date():
         "release_date_basis": "weekly_schedule",
         "unit": "BCF",
     }
-    assert issues == Counter()
+    assert issues == Counter({"release_basis:weekly_schedule": 1})
 
 
 @pytest.mark.parametrize(
@@ -83,7 +83,7 @@ def test_release_date_is_the_first_thursday_after_the_week(week_ending, release)
 def test_week_not_ending_on_friday_is_kept_and_counted():
     issues = Counter()
     clean.clean_record({**STORAGE, "period": "2026-11-12"}, issues)
-    assert issues == Counter({"week_ending_not_friday": 1})
+    assert issues["week_ending_not_friday"] == 1
 
 
 @pytest.mark.parametrize("missing", [None, "", "  "])
@@ -135,7 +135,7 @@ def test_rows_are_split_by_table_and_sorted():
         date(2026, 11, 18),
     ]
     assert len(rows[clean.STORAGE_TABLE]) == 1
-    assert issues == Counter({"negative_price:wti_crude": 1})
+    assert issues == Counter({"negative_price:wti_crude": 1, "release_basis:weekly_schedule": 1})
 
 
 def test_same_day_for_two_commodities_is_not_a_duplicate():
@@ -146,3 +146,68 @@ def test_same_day_for_two_commodities_is_not_a_duplicate():
 def test_duplicate_series_and_period_stops_the_job():
     with pytest.raises(clean.CriticalError, match="duplicate keys"):
         clean.build_rows([GAS, {**GAS, "value": "9.9"}])
+
+
+OVERRIDE_HEADER = "week_ending,release_date,basis,source_url,note"
+VETERANS_2026 = "2026-11-06,2026-11-13,eia_schedule,https://ir.eia.gov/ngs/schedule.html,x"
+
+
+def test_holiday_week_takes_the_date_from_the_override_file():
+    overrides = clean.parse_overrides([OVERRIDE_HEADER, VETERANS_2026])
+    issues = Counter()
+    table, row = clean.clean_record({**STORAGE, "period": "2026-11-06"}, issues, overrides)
+    row = as_dict(table, row)
+    assert row["release_date_est"] == date(2026, 11, 13)  # Friday, not Thursday the 12th
+    assert row["release_date_basis"] == "eia_schedule"
+    assert issues == Counter({"release_basis:eia_schedule": 1})
+
+
+def test_other_weeks_keep_the_thursday_rule_when_overrides_exist():
+    overrides = clean.parse_overrides([OVERRIDE_HEADER, VETERANS_2026])
+    table, row = clean.clean_record(STORAGE, Counter(), overrides)
+    assert as_dict(table, row)["release_date_basis"] == "weekly_schedule"
+    assert as_dict(table, row)["release_date_est"] == date(2026, 11, 19)
+
+
+@pytest.mark.parametrize(
+    "line, message",
+    [
+        ("2026-11-06,,eia_schedule,https://x,n", "bad date"),
+        ("not-a-date,2026-11-13,eia_schedule,https://x,n", "bad date"),
+        ("2026-11-06,2026-11-13,guess,https://x,n", "unknown basis"),
+        ("2026-11-06,2026-11-13,eia_schedule,,n", "no source_url"),
+        ("2026-11-06,2026-11-06,eia_schedule,https://x,n", "not 1 to 14 days"),
+        ("2026-11-06,2026-11-05,eia_schedule,https://x,n", "not 1 to 14 days"),
+        ("2026-11-06,2026-11-21,eia_schedule,https://x,n", "not 1 to 14 days"),
+    ],
+)
+def test_bad_override_row_stops_the_job(line, message):
+    with pytest.raises(clean.CriticalError, match=message):
+        clean.parse_overrides([OVERRIDE_HEADER, line])
+
+
+def test_override_listed_twice_stops_the_job():
+    with pytest.raises(clean.CriticalError, match="listed twice"):
+        clean.parse_overrides([OVERRIDE_HEADER, VETERANS_2026, VETERANS_2026])
+
+
+def test_override_for_a_past_week_missing_from_the_data_stops_the_job():
+    overrides = clean.parse_overrides([OVERRIDE_HEADER, VETERANS_2026])
+    with pytest.raises(clean.CriticalError, match="not in the data"):
+        clean.build_rows([STORAGE], overrides)  # data has 2026-11-13 but not 2026-11-06
+
+
+def test_override_for_a_week_not_loaded_yet_is_allowed_and_counted():
+    future = "2026-11-20,2026-11-25,eia_schedule,https://ir.eia.gov/ngs/schedule.html,x"
+    overrides = clean.parse_overrides([OVERRIDE_HEADER, future])
+    rows, issues = clean.build_rows([STORAGE], overrides)
+    assert len(rows[clean.STORAGE_TABLE]) == 1
+    assert issues["release_override_for_a_week_not_loaded_yet"] == 1
+
+
+def test_the_real_override_file_is_valid_and_fits_the_table_rule():
+    overrides = clean.load_overrides()
+    assert len(overrides) >= 51
+    assert all(week.weekday() == 4 for week in overrides)  # every week ends on a Friday
+    assert overrides[date(2025, 12, 19)] == date(2025, 12, 29)  # the one 4-day delay
+    assert sum(1 for week, rel in overrides.items() if (rel - week).days > 6) >= 23

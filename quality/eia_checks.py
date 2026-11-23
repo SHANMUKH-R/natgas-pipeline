@@ -21,6 +21,9 @@ Checks (all on the latest loaded version of each bronze record):
     eia_freshness         recoverable  last period per series and how many days old it is
     eia_silver_rowcount   critical     silver has exactly one row per bronze record, with the
                                        same number of missing values, and no row bronze lacks
+    eia_release_basis     recoverable  how each storage release date was set: the normal Thursday
+                                       rule, or a date EIA moved the report to (holiday weeks),
+                                       and how many of those were after the normal Thursday
 """
 
 from __future__ import annotations
@@ -256,6 +259,18 @@ FROM expected AS e CROSS JOIN actual AS a CROSS JOIN orphans AS o
 """
 )
 
+RELEASE_SQL = """
+SELECT
+    release_date_basis,
+    COUNT(*) AS n_weeks,
+    COUNT(*) FILTER (WHERE release_date_est - week_ending > 6) AS after_thursday,
+    COUNT(*) FILTER (WHERE release_date_est - week_ending < 6) AS before_thursday,
+    MAX(release_date_est - week_ending) AS max_days_after
+FROM silver.eia_storage_weekly
+GROUP BY release_date_basis
+ORDER BY release_date_basis
+"""
+
 
 def _report(check: str, severity: str, ok: bool, detail: str) -> None:
     status = "PASS" if ok else ("FAIL" if severity == "critical" else "WARN")
@@ -382,6 +397,19 @@ def run_checks(conn, include_silver: bool = True) -> int:
                 f"silver_rows_not_in_bronze={orphans}",
             )
             failed |= not ok
+
+            cur.execute(RELEASE_SQL)
+            bases = cur.fetchall()
+            _report(
+                "eia_release_basis",
+                "recoverable",
+                all(basis == "weekly_schedule" for basis, *_ in bases),
+                "; ".join(
+                    f"{basis} weeks={n} after_normal_thursday={late} "
+                    f"before_normal_thursday={early} max_days_after_week={days}"
+                    for basis, n, late, early, days in bases
+                ),
+            )
     return 1 if failed else 0
 
 

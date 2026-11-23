@@ -8,9 +8,10 @@ stable label, estimates the storage release date, and upserts
 Both tables are written in one transaction.
 
 Release date (storage): the feed only has the week-ending date. EIA publishes the weekly
-storage report on the Thursday after the week ends, so release_date_est is the first Thursday
-after week_ending (release_date_basis = 'weekly_schedule'). Holiday weeks, when EIA moves the
-report by a day, are not corrected yet.
+storage report on the Thursday after the week ends, so the default is the first Thursday after
+week_ending (release_date_basis = 'weekly_schedule'). For the holiday weeks when EIA moved the
+report, the date comes from silver/reference/eia_storage_release_overrides.csv, which cites
+EIA's holiday release schedule for every row (basis 'eia_schedule').
 
 Usage:
     make run JOB=silver/jobs/eia_clean.py
@@ -21,6 +22,8 @@ Critical (job stops, silver is not changed):
     - a value is present but is not a number
     - the unit is not the one expected for the series (EIA changed what the number means)
     - two records describe the same series and period
+    - the release-override file is malformed, names a past week that is not in the data, or
+      gives a release date that is not 1 to 14 days after its week
 Recoverable (counted and logged, row still written):
     - a value is missing -> NULL
     - a negative price (WTI on 2020-04-20) -> kept as published
@@ -32,6 +35,7 @@ After loading, all checks in quality/eia_checks.py run and log their counts.
 
 from __future__ import annotations
 
+import csv
 import importlib.util
 import logging
 import os
@@ -70,7 +74,10 @@ KEYS = {PRICE_TABLE: ("price_date", "commodity"), STORAGE_TABLE: ("week_ending",
 DATE_RE = re.compile(r"^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 NUM_RE = re.compile(r"^-?[0-9]+(\.[0-9]+)?$")
 THURSDAY, FRIDAY = 3, 4
-BASIS = "weekly_schedule"
+OVERRIDES_FILE = REPO_ROOT / "silver" / "reference" / "eia_storage_release_overrides.csv"
+DEFAULT_BASIS = "weekly_schedule"
+OVERRIDE_BASIS = "eia_schedule"
+MAX_RELEASE_LAG_DAYS = 14
 
 log = logging.getLogger("eia_clean")
 
@@ -105,7 +112,41 @@ def release_date(week_ending: date) -> date:
     return week_ending + timedelta(days=(THURSDAY - week_ending.weekday()) % 7 or 7)
 
 
-def clean_record(rec: dict, issues: Counter) -> tuple[str, tuple]:
+def parse_overrides(lines) -> dict[date, date]:
+    """Rows of the override file -> {week_ending: release_date}."""
+    overrides: dict[date, date] = {}
+    for n, row in enumerate(csv.DictReader(lines), start=2):
+        week, release = to_date(row.get("week_ending")), to_date(row.get("release_date"))
+        if week is None or release is None:
+            raise CriticalError(f"override file line {n}: bad date in {row!r}")
+        if (row.get("basis") or "").strip() != OVERRIDE_BASIS:
+            raise CriticalError(f"override file line {n}: unknown basis {row.get('basis')!r}")
+        if not (row.get("source_url") or "").strip():
+            raise CriticalError(f"override file line {n}: no source_url")
+        if not 0 < (release - week).days <= MAX_RELEASE_LAG_DAYS:
+            raise CriticalError(
+                f"override file line {n}: release {release} is not 1 to "
+                f"{MAX_RELEASE_LAG_DAYS} days after {week}"
+            )
+        if week in overrides:
+            raise CriticalError(f"override file line {n}: {week} is listed twice")
+        overrides[week] = release
+    return overrides
+
+
+def load_overrides(path: Path = OVERRIDES_FILE) -> dict[date, date]:
+    with path.open(newline="") as f:
+        return parse_overrides(f)
+
+
+def release_for(week_ending: date, overrides: dict[date, date]) -> tuple[date, str]:
+    """(release date, basis): EIA's scheduled date if it moved the report, else the Thursday."""
+    if week_ending in overrides:
+        return overrides[week_ending], OVERRIDE_BASIS
+    return release_date(week_ending), DEFAULT_BASIS
+
+
+def clean_record(rec: dict, issues: Counter, overrides: dict | None = None) -> tuple[str, tuple]:
     """One bronze record (field -> text) -> (target table, silver row in COLUMNS order)."""
     for field in BRONZE_FIELDS:
         value = rec.get(field)
@@ -141,16 +182,32 @@ def clean_record(rec: dict, issues: Counter) -> tuple[str, tuple]:
         raise CriticalError(f"{series} {period}: unit {unit!r}, expected {expected_unit!r}")
     if period.weekday() != FRIDAY:
         issues["week_ending_not_friday"] += 1
-    return STORAGE_TABLE, (period, region, series, value, release_date(period), BASIS, unit)
+    released, basis = release_for(period, overrides or {})
+    issues[f"release_basis:{basis}"] += 1
+    return STORAGE_TABLE, (period, region, series, value, released, basis, unit)
 
 
-def build_rows(records: list[dict]) -> tuple[dict[str, list[tuple]], Counter]:
-    """Clean every record; fail on two records for the same series and period."""
+def build_rows(
+    records: list[dict], overrides: dict | None = None
+) -> tuple[dict[str, list[tuple]], Counter]:
+    """Clean every record; fail on a duplicate series + period or an unmatched override."""
+    overrides = overrides or {}
     issues: Counter = Counter()
     rows: dict[str, list[tuple]] = {PRICE_TABLE: [], STORAGE_TABLE: []}
     for rec in records:
-        table, row = clean_record(rec, issues)
+        table, row = clean_record(rec, issues, overrides)
         rows[table].append(row)
+    weeks = {row[0] for row in rows[STORAGE_TABLE]}
+    latest_week = max(weeks, default=date.min)
+    unmatched = sorted(week for week in set(overrides) - weeks if week <= latest_week)
+    if unmatched:
+        raise CriticalError(
+            f"override file has {len(unmatched)} weeks that are not in the data: "
+            f"{[str(d) for d in unmatched[:3]]}"
+        )
+    pending = sum(1 for week in overrides if week > latest_week)
+    if pending:
+        issues["release_override_for_a_week_not_loaded_yet"] = pending
     for table, data in rows.items():
         keys = Counter(row[:2] for row in data)
         dupes = sorted(key for key, n in keys.items() if n > 1)
@@ -228,12 +285,15 @@ def main() -> int:
             log.error("CRITICAL %s is empty -- run bronze/jobs/eia_ingest.py first", SOURCE)
             return 1
         try:
-            rows, issues = build_rows(records)
+            rows, issues = build_rows(records, load_overrides())
         except CriticalError as exc:
             log.error("CRITICAL %s -- job stopped, silver unchanged", exc)
             return 1
         for issue, n in sorted(issues.items()):
-            log.warning("RECOVERABLE %s: %d rows", issue, n)
+            if issue.startswith("release_"):
+                log.info("%s: %d", issue, n)
+            else:
+                log.warning("RECOVERABLE %s: %d rows", issue, n)
         upsert(conn, rows)
         log.info(
             "done: %d price rows and %d storage rows upserted from %d bronze records",
