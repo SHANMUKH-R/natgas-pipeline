@@ -41,18 +41,18 @@ Results below are from the first full load into the shared database on 2026-11-2
 
 ## Kalshi / Polymarket prediction markets (Rohan)
 
-Bronze = MongoDB Atlas `gas_project` (see `bronze/tables/pm_mongo_collections.md`). Ingest jobs:
-`bronze/jobs/kalshi_ingest.py`, `bronze/jobs/polymarket_ingest.py`. Results below are from the
-first full pull on 2026-11-21 (Kalshi 8 events / 330 markets / 2,723 daily candles from live +
-historical; Polymarket 197 natural gas events / 804 markets / 5,839 daily price points) and the
-dry runs on 2026-11-23 (Kalshi 8 / 330; Polymarket 198 / 808). Silver-stage issues are added
-with `silver/jobs/pm_clean.py`.
+Bronze = MongoDB Atlas, team project `natgas-team5`, database `bronze` (collections in
+`bronze/tables/pm_mongo_collections.md`). Ingest jobs: `bronze/jobs/kalshi_ingest.py`,
+`bronze/jobs/polymarket_ingest.py`. Results below are from the first full load into the team
+cluster on 2026-11-23: Kalshi 8 events / 330 markets / 7,597 daily candles (2026-04-02 to
+2026-11-23); Polymarket 198 natural gas events / 808 markets / 5,891 daily price points
+(2026-03-25 to 2026-11-23). Silver-stage issues are added with `silver/jobs/pm_clean.py`.
 
 | ID | Check / issue | Severity | Result | Handling |
 |---|---|---|---|---|
 | PM-1 | Request fails, is not JSON, or lacks the field we read (`events`, `markets`, `candlesticks`, `history`) | critical | 0 failures; every call HTTP 200 | The job stops and stores nothing |
 | PM-2 | Kalshi settled events come back with no nested markets | recoverable | 5 of 8 events (Apr-Aug 2026), 200 of 330 markets | Their markets and candles are fetched from the `/historical` endpoints; logged as `kalshi_event_without_nested_markets` |
-| PM-3 | Polymarket `clobTokenIds` arrives as a JSON list written as text | critical if not parseable | 804 of 804 parse | Parsed to get the "Yes" token; unparseable text stops the job |
-| PM-4 | Empty Polymarket price histories (new or untraded markets) | recoverable | 40 of 804 markets | Stored as returned; logged as `polymarket_empty_price_history`; silver leaves them out |
-| PM-5 | Open markets change every day (new candle / price point) and their URLs contain "now" | recoverable | 40 open Kalshi markets on 2026-11-21 | Versions are keyed by endpoint + market, not URL; a changed response is a new version, unchanged ones are skipped; nothing deleted |
-| PM-6 | Search pages may repeat events or include non-natural-gas events | recoverable | 0 repeats, 0 off-topic in the 2026-11-21 pull | Pages stored whole; the ingest keeps the first copy of a repeated event; silver filters and de-duplicates |
+| PM-3 | Polymarket `clobTokenIds` arrives as a JSON list written as text | critical if not parseable | 808 of 808 parse | Parsed to get the "Yes" token; unparseable text stops the job |
+| PM-4 | Empty Polymarket daily price histories: closed markets with real trading (e.g. "hit (LOW) $2.60 Week of April 13 2026", about $3.8k volume) where `interval=max&fidelity=1440` returns no points, while `startTs`/`endTs` with `fidelity=60` returns hourly points | recoverable | 38 of 808 markets | Stored as returned and logged as `polymarket_empty_price_history`; an hourly fallback fetch will be added with `pm-clean` |
+| PM-5 | Open markets change every day (new candle / price point, live prices inside the events page) and their URLs contain "now" | recoverable | 40 open Kalshi markets; re-run right after the first load: Kalshi events 1 stored / historical 0 stored, 5 unchanged / candles 0 stored, 330 unchanged; Polymarket search 3 stored, 2 unchanged / prices 18 stored, 790 unchanged (the stored ones are pages and open markets whose live prices or newest point changed between the runs) | Versions are keyed by endpoint + market, not URL; a changed response is a new version, unchanged ones are skipped; nothing deleted |
+| PM-6 | Search pages may repeat events or include non-natural-gas events | recoverable | 0 repeats, 0 off-topic | Pages stored whole; the ingest keeps the first copy of a repeated event; silver filters and de-duplicates |

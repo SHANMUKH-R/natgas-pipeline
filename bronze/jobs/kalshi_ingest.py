@@ -1,4 +1,4 @@
-"""Kalshi natural gas markets -> MongoDB Atlas (database gas_project), stored as published.
+"""Kalshi natural gas markets -> MongoDB Atlas (database bronze), stored as published.
 
 Pulls the monthly natural gas series KXNATGASMON from Kalshi's public REST API (no key):
     events               /events?series_ticker=KXNATGASMON&with_nested_markets=true
@@ -183,7 +183,7 @@ def connect():
     from pymongo import MongoClient
 
     load_dotenv(REPO_ROOT / ".env")
-    return MongoClient(os.environ["MONGODB_URI"], tlsCAFile=certifi.where())["gas_project"]
+    return MongoClient(os.environ["MONGODB_URI"], tlsCAFile=certifi.where())["bronze"]
 
 
 def new_versions(collection, docs: list[dict]) -> list[dict]:

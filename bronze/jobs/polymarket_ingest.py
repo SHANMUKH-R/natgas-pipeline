@@ -1,4 +1,4 @@
-"""Polymarket natural gas markets -> MongoDB Atlas (database gas_project), stored as published.
+"""Polymarket natural gas markets -> MongoDB Atlas (database bronze), stored as published.
 
 Pulls every natural gas event from Polymarket's public REST APIs (no key):
     search pages     gamma-api /public-search?q=Natural Gas (NG)&page=N   (events + nested markets)
@@ -181,7 +181,7 @@ def connect():
     from pymongo import MongoClient
 
     load_dotenv(REPO_ROOT / ".env")
-    return MongoClient(os.environ["MONGODB_URI"], tlsCAFile=certifi.where())["gas_project"]
+    return MongoClient(os.environ["MONGODB_URI"], tlsCAFile=certifi.where())["bronze"]
 
 
 def new_versions(collection, docs: list[dict]) -> list[dict]:
