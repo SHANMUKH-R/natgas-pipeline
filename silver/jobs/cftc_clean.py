@@ -4,6 +4,12 @@ Reads the latest loaded version of each CFTC record from bronze, trims the text 
 the published strings into dates and whole numbers, gives each contract a stable label from
 its code, estimates the release date, and upserts one row per (report_date, contract_code).
 
+Release date: the feed only has the "as of" date. Normally CFTC publishes on the Friday of the
+same week, so that is the default (release_date_basis = 'weekly_schedule'). For the weeks CFTC
+published late (government shutdowns in 2013, 2018-19 and 2025, the 2023 reporting outage),
+the date comes from silver/reference/cftc_release_overrides.csv, which cites the CFTC notice
+for every row (basis 'cftc_notice' or 'cftc_notice_derived').
+
 Usage:
     make run JOB=silver/jobs/cftc_clean.py
 
@@ -12,17 +18,20 @@ Critical (job stops, silver is not changed):
     - the report date is missing or is not a date
     - a position field (open interest, any long/short/spread) is missing or not a whole number
     - two records describe the same contract and report date
+    - the release-override file is malformed, names a report date that is not in the data,
+      or gives a release date that is not after its report date
 Recoverable (counted and logged, row still written):
     - a change-from-last-week or trader-count field is missing -> NULL (the first report of
       each contract has no previous week to compare with)
     - a text field has stray spaces around it -> trimmed
     - the report date is not a Tuesday (holiday weeks) -> kept; the release date is still the
-      Friday of that week
+      Friday of that week unless the override file says otherwise
 After loading, all checks in quality/cftc_checks.py run and log their counts.
 """
 
 from __future__ import annotations
 
+import csv
 import importlib.util
 import logging
 import os
@@ -36,6 +45,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SOURCE = "bronze.cftc_cot_raw"
 TABLE = "silver.cftc_cot_weekly"
 DDL_FILE = REPO_ROOT / "silver" / "tables" / "cftc_cot_weekly.sql"
+OVERRIDES_FILE = REPO_ROOT / "silver" / "reference" / "cftc_release_overrides.csv"
+DEFAULT_BASIS = "weekly_schedule"
+OVERRIDE_BASES = ("cftc_notice", "cftc_notice_derived")
 # CFTC contract market code -> project label. Names changed in Feb 2022; codes did not.
 COMMODITIES = {"023651": "natural_gas", "067651": "wti_crude"}
 # silver column -> bronze field. Position fields must be present and whole numbers.
@@ -75,6 +87,7 @@ BRONZE_FIELDS = (
 SILVER_COLUMNS = (
     "report_date",
     "release_date_est",
+    "release_date_basis",
     "contract_code",
     "commodity",
     "market_name",
@@ -111,11 +124,41 @@ def to_date(raw: str | None) -> date | None:
 
 
 def release_date(report_date: date) -> date:
-    """Estimated publication day: the Friday of the report's week (Tuesday + 3 days)."""
+    """Normal publication day: the Friday of the report's week (Tuesday + 3 days)."""
     return report_date + timedelta(days=FRIDAY - report_date.weekday())
 
 
-def clean_record(rec: dict, issues: Counter) -> tuple:
+def parse_overrides(lines) -> dict[date, tuple[date, str]]:
+    """Rows of the override file -> {report_date: (release_date, basis)}."""
+    overrides: dict[date, tuple[date, str]] = {}
+    for n, row in enumerate(csv.DictReader(lines), start=2):
+        report, release = to_date(row.get("report_date")), to_date(row.get("release_date"))
+        basis = (row.get("basis") or "").strip()
+        if report is None or release is None:
+            raise CriticalError(f"override file line {n}: bad date in {row!r}")
+        if basis not in OVERRIDE_BASES:
+            raise CriticalError(f"override file line {n}: unknown basis {basis!r}")
+        if not (row.get("source_url") or "").strip():
+            raise CriticalError(f"override file line {n}: no source_url")
+        if release <= report:
+            raise CriticalError(f"override file line {n}: release {release} not after {report}")
+        if report in overrides:
+            raise CriticalError(f"override file line {n}: {report} is listed twice")
+        overrides[report] = (release, basis)
+    return overrides
+
+
+def load_overrides(path: Path = OVERRIDES_FILE) -> dict[date, tuple[date, str]]:
+    with path.open(newline="") as f:
+        return parse_overrides(f)
+
+
+def release_for(report_date: date, overrides: dict[date, tuple[date, str]]) -> tuple[date, str]:
+    """(release date, basis): CFTC's rescheduled date if there is one, else the Friday rule."""
+    return overrides.get(report_date, (release_date(report_date), DEFAULT_BASIS))
+
+
+def clean_record(rec: dict, issues: Counter, overrides: dict | None = None) -> tuple:
     """One bronze record (field -> text) -> one silver row, in SILVER_COLUMNS order."""
     rec_id = (rec.get("id") or "").strip()
     for field in TEXT_FIELDS:
@@ -152,9 +195,12 @@ def clean_record(rec: dict, issues: Counter) -> tuple:
             issues[f"null:{column}"] += 1
         optional.append(value)
 
+    released, basis = release_for(report_date, overrides or {})
+    issues[f"release_basis:{basis}"] += 1
     return (
         report_date,
-        release_date(report_date),
+        released,
+        basis,
         code,
         COMMODITIES[code],
         (rec.get("market_and_exchange_names") or "").strip(),
@@ -164,15 +210,22 @@ def clean_record(rec: dict, issues: Counter) -> tuple:
     )
 
 
-def build_rows(records: list[dict]) -> tuple[list[tuple], Counter]:
-    """Clean every record; fail if two rows describe the same contract and report date."""
+def build_rows(records: list[dict], overrides: dict | None = None) -> tuple[list[tuple], Counter]:
+    """Clean every record; fail on a duplicate contract + date or an unmatched override."""
+    overrides = overrides or {}
     issues: Counter = Counter()
-    rows = [clean_record(rec, issues) for rec in records]
-    keys = Counter((row[0], row[2]) for row in rows)
+    rows = [clean_record(rec, issues, overrides) for rec in records]
+    keys = Counter((row[0], row[3]) for row in rows)
     dupes = sorted(key for key, n in keys.items() if n > 1)
     if dupes:
         raise CriticalError(f"{len(dupes)} duplicate (report_date, contract_code): {dupes[:3]}")
-    return sorted(rows, key=lambda row: (row[0], row[2])), issues
+    unmatched = sorted(set(overrides) - {row[0] for row in rows})
+    if unmatched:
+        raise CriticalError(
+            f"override file has {len(unmatched)} report dates that are not in the data: "
+            f"{[str(d) for d in unmatched[:3]]}"
+        )
+    return sorted(rows, key=lambda row: (row[0], row[3])), issues
 
 
 def read_latest_records(conn) -> list[dict]:
@@ -240,12 +293,15 @@ def main() -> int:
             log.error("CRITICAL %s is empty -- run bronze/jobs/cftc_ingest.py first", SOURCE)
             return 1
         try:
-            rows, issues = build_rows(records)
+            rows, issues = build_rows(records, load_overrides())
         except CriticalError as exc:
             log.error("CRITICAL %s -- job stopped, silver unchanged", exc)
             return 1
         for issue, n in sorted(issues.items()):
-            log.warning("RECOVERABLE %s: %d rows", issue, n)
+            if issue.startswith("release_basis:"):
+                log.info("%s: %d rows", issue, n)
+            else:
+                log.warning("RECOVERABLE %s: %d rows", issue, n)
         upsert(conn, rows)
         log.info("done: %d rows upserted from %d bronze records", len(rows), len(records))
         return load_checks().run_checks(conn, include_silver=True)

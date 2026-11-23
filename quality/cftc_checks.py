@@ -21,6 +21,8 @@ Checks (all on the latest loaded version of each bronze record):
                                          (0 = safe to leave the crop-year columns out of silver)
     cftc_silver_rowcount    critical     silver has exactly one row per bronze record, and its
                                          NULLs equal the fields bronze is missing
+    cftc_release_basis      recoverable  how each release date was set: the normal Friday rule,
+                                         or a date CFTC rescheduled the report to (late weeks)
 """
 
 from __future__ import annotations
@@ -274,6 +276,18 @@ FROM expected AS e CROSS JOIN actual AS a CROSS JOIN orphans AS o
 )
 
 
+RELEASE_SQL = """
+SELECT
+    release_date_basis,
+    COUNT(*) AS n_rows,
+    COUNT(DISTINCT report_date) AS n_reports,
+    MAX(release_date_est - report_date) AS max_days_after
+FROM silver.cftc_cot_weekly
+GROUP BY release_date_basis
+ORDER BY release_date_basis
+"""
+
+
 def _report(check: str, severity: str, ok: bool, detail: str) -> None:
     status = "PASS" if ok else ("FAIL" if severity == "critical" else "WARN")
     level = logging.INFO if ok else (logging.ERROR if severity == "critical" else logging.WARNING)
@@ -394,6 +408,18 @@ def run_checks(conn, include_silver: bool = True) -> int:
                 f"silver_nulls={actual_null} silver_rows_not_in_bronze={orphans}",
             )
             failed |= not ok
+
+            cur.execute(RELEASE_SQL)
+            bases = cur.fetchall()
+            _report(
+                "cftc_release_basis",
+                "recoverable",
+                all(basis == "weekly_schedule" for basis, *_ in bases),
+                "; ".join(
+                    f"{basis} rows={n} reports={reports} max_days_after_report={days}"
+                    for basis, n, reports, days in bases
+                ),
+            )
     return 1 if failed else 0
 
 
