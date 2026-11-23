@@ -1,6 +1,6 @@
 """MongoDB prediction-market bronze -> silver.pm_event, silver.pm_market, silver.pm_price.
 
-Reads the latest stored version of each MongoDB document in gas_project (written by
+Reads the latest stored version of each MongoDB document in database bronze (written by
 bronze/jobs/kalshi_ingest.py and bronze/jobs/polymarket_ingest.py), flattens the nested JSON
 and upserts three tables:
     pm_event   one row per natural gas event (question family)
@@ -305,7 +305,9 @@ def kalshi_rows(event_docs, historical_docs, candle_docs, issues: Counter):
                 continue
             if priced[1] == "bid_ask_mid":
                 issues["kalshi_day_priced_from_bid_ask_mid"] += 1
-            prices.append(("kalshi", ticker, eastern_date(candle["end_period_ts"]), *priced))
+            # end_period_ts is midnight ET at the END of the candle's day: step back 1 second
+            day = eastern_date(candle["end_period_ts"] - 1)
+            prices.append(("kalshi", ticker, day, *priced))
     return events, list(markets.values()), prices
 
 
@@ -403,7 +405,7 @@ def connect_mongo():
     from pymongo import MongoClient
 
     load_dotenv(REPO_ROOT / ".env")
-    return MongoClient(os.environ["MONGODB_URI"], tlsCAFile=certifi.where())["gas_project"]
+    return MongoClient(os.environ["MONGODB_URI"], tlsCAFile=certifi.where())["bronze"]
 
 
 def load_checks():

@@ -39,7 +39,7 @@ def test_candle_url_live_vs_historical_and_end_capped_at_now():
     settled = kalshi.candle_url("T1", True, opened, closed, now=10**10)
     assert "/series/KXNATGASMON/markets/T1/candlesticks" in live
     assert "/historical/markets/T1/candlesticks" in settled
-    assert f"end_ts={kalshi.to_unix(closed)}" in live
+    assert f"end_ts={kalshi.to_unix(closed) + kalshi.DAY_SECONDS}" in live  # settlement day
     still_open = kalshi.candle_url("T1", False, opened, closed, now=kalshi.to_unix(opened) + 60)
     assert f"end_ts={kalshi.to_unix(opened) + 60}" in still_open
 

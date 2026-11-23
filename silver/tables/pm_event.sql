@@ -1,6 +1,6 @@
 -- silver.pm_event
 -- Owner: Rohan. Built by silver/jobs/pm_clean.py from the latest stored version of each
--- MongoDB document in gas_project (kalshi_events_raw, polymarket_search_raw).
+-- MongoDB document in database bronze (kalshi_events_raw, polymarket_search_raw).
 --
 -- One row per prediction-market event (a question family, e.g. "What will Natural Gas (NG)
 -- hit in May 2026?"). Natural gas events only; an event repeated across search pages is kept

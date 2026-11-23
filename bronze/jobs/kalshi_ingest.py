@@ -48,6 +48,7 @@ import requests
 BASE_URL = "https://api.elections.kalshi.com/trade-api/v2"
 SERIES = "KXNATGASMON"
 DAY_MINUTES = 1440
+DAY_SECONDS = 86_400
 PAUSE_SECONDS = 0.15
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DATA_DIR = REPO_ROOT / "data" / "kalshi"
@@ -82,9 +83,11 @@ def to_unix(iso: str) -> int:
 
 
 def candle_url(ticker: str, settled: bool, open_time: str, close_time: str, now: int) -> str:
-    """Daily candles from a market's opening to its close (or now, while it is open)."""
+    """Daily candles from a market's opening to the day after its close (or now, while open)."""
     path = f"historical/markets/{ticker}" if settled else f"series/{SERIES}/markets/{ticker}"
-    start, end = to_unix(open_time), min(now, to_unix(close_time))
+    # Each daily candle ends at midnight ET after its day, so the settlement-day candle ends
+    # after the 5 PM close: ask for one extra day or it is never returned.
+    start, end = to_unix(open_time), min(now, to_unix(close_time) + DAY_SECONDS)
     return (
         f"{BASE_URL}/{path}/candlesticks"
         f"?start_ts={start}&end_ts={end}&period_interval={DAY_MINUTES}"

@@ -97,6 +97,44 @@ def test_eastern_date_and_daily_last():
     assert pm.daily_last([(day, 0.2), (day, 0.4)]) == {day: 0.4}
 
 
+def test_kalshi_candle_ending_at_midnight_belongs_to_the_previous_day():
+    issues = Counter()
+    events = [
+        {
+            "response": {
+                "events": [
+                    {
+                        "event_ticker": "E1",
+                        "title": "t",
+                        "markets": [
+                            {
+                                "ticker": "M1",
+                                "floor_strike": 3.0,
+                                "volume_fp": "1",
+                                "status": "active",
+                                "open_time": "2026-11-01T00:00:00Z",
+                                "close_time": "2026-11-30T22:00:00Z",
+                            }
+                        ],
+                    }
+                ]
+            }
+        }
+    ]
+    midnight_et = int(dt.datetime(2026, 11, 21, 5, tzinfo=dt.UTC).timestamp())  # 00:00 ET
+    candles = [
+        {
+            "key": "M1",
+            "request_url": "u",
+            "response": {
+                "candlesticks": [{"end_period_ts": midnight_et, "price": {"close_dollars": "0.5"}}]
+            },
+        }
+    ]
+    _, _, prices = pm.kalshi_rows(events, [], candles, issues)
+    assert prices[0][2] == dt.date(2026, 11, 20)
+
+
 def test_doc_key_falls_back_for_first_pull_documents():
     assert pm.doc_key({"key": "k", "market": "m", "request_url": "u"}) == "k"
     assert pm.doc_key({"market": "m", "request_url": "u"}) == "m"
