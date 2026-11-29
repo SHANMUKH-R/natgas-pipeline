@@ -22,6 +22,10 @@ Checks:
                                          never compare across rules without this column
     pm_last_price_vs_result recoverable  resolved markets whose last daily probability points the
                                          other way (final move after the day's snapshot)
+    pm_settlement_matches_result critical  every settled Kalshi market's result = (settlement_value
+                                         > threshold); catches a mis-parsed strike or result
+    pm_settlement_value     recoverable  settled Kalshi markets without a settlement value, and
+                                         events whose markets disagree on it
 """
 
 from __future__ import annotations
@@ -111,6 +115,22 @@ INNER JOIN (
 ) AS lp ON lp.platform = m.platform AND lp.market_id = m.market_id
 WHERE m.resolved_yes IS NOT NULL
 GROUP BY m.platform ORDER BY m.platform
+"""
+
+
+SETTLEMENT_SQL = """
+SELECT
+    COUNT(*) FILTER (WHERE resolved_yes IS NOT NULL),
+    COUNT(*) FILTER (WHERE resolved_yes IS NOT NULL AND settlement_value IS NULL),
+    COUNT(*) FILTER (
+        WHERE resolved_yes IS NOT NULL AND (settlement_value > threshold) <> resolved_yes
+    ),
+    (SELECT COUNT(*) FROM (
+        SELECT event_id FROM {s}.pm_market WHERE platform = 'kalshi'
+        GROUP BY event_id HAVING COUNT(DISTINCT settlement_value) > 1
+    ) AS e)
+FROM {s}.pm_market
+WHERE platform = 'kalshi'
 """
 
 
@@ -210,6 +230,20 @@ def run_checks(conn, schema: str = "silver", expected: dict[str, int] | None = N
             "recoverable",
             all(d == 0 for _, _, d in rows),
             " ".join(f"{p}={d}/{n}" for p, n, d in rows),
+        )
+        settled, no_value, disagree, multi = q(SETTLEMENT_SQL)[0]
+        _report(
+            "pm_settlement_matches_result",
+            "critical",
+            disagree == 0,
+            f"kalshi settled={settled} result_disagrees_with_value_vs_threshold={disagree}",
+        )
+        failed |= disagree != 0
+        _report(
+            "pm_settlement_value",
+            "recoverable",
+            no_value == 0 and multi == 0,
+            f"settled_without_value={no_value} events_with_several_values={multi}",
         )
     return 1 if failed else 0
 

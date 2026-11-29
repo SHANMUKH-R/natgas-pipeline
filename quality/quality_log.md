@@ -131,3 +131,45 @@ commits; a failed critical check rolls the whole load back. Results below are fr
 | GOLD-7 | A Friday-to-Friday change hides spikes inside the week | recoverable (design) | Week of 2021-02-19: high 23.86, close 4.96. Week of 2026-01-30: high 25.01, close 7.18 | `hh_week_high` and `hh_week_low` hold the highest and lowest daily price of each week |
 | GOLD-8 | Storage released on a Friday morning is counted as public at that Friday's close, but the price is the EIA daily spot price, not a 2:30 PM settle | recoverable (design) | 22 weeks have a storage release on the week's Friday (holiday schedule) | Kept. Noted as a limit for those weeks until a settle price is loaded |
 | GOLD-9 | A zero or negative price has no percent change | recoverable | WTI was -36.98 on Mon 2020-04-20, but no Friday close is zero or negative: 0 weeks affected | Rule in place: WTI change columns are NULL when either week's price is not above zero |
+
+## Prediction-market gold tables (Rohan)
+
+`gold.pm_forecast` (each resolved market's probability 1, 3, 7 and 14 days before close, next to
+the result) and `gold.pm_implied_price` (the month-end price implied by each Kalshi strike
+ladder, per day), built in SQL by `gold/jobs/pm_build.py`. Tested in `scratch_rohan`
+on 2026-11-29: 3,012 forecast rows, 232 Kalshi ladder days.
+
+| ID | Check / issue | Severity | Result | Handling |
+|---|---|---|---|---|
+| PM-17 | A market priced before its last day must get a 1-day forecast row (catches a broken join in the SQL) | critical | 0 missing | Job stops and the transaction rolls back; gold unchanged |
+| PM-18 | Resolved markets with no forecast row | recoverable | 38 with no daily prices at all (PM-4); 23 Polymarket markets first priced on or after their close day | Left out: there is no forecast to score |
+| PM-19 | Forecast taken from an old price (no trade or quote near the horizon) | recoverable | 306 of 3,012 rows more than 2 days stale | `days_stale` column; accuracy figures use rows with `days_stale <= 2` |
+| PM-20 | Forecast taken from a market's first price (Polymarket histories often open at a 0.50 placeholder) | recoverable | 612 of 3,012 rows | `first_point` column; accuracy figures exclude them, together with untraded markets |
+| PM-21 | Kalshi ladder never crosses 0.50, so no implied median | recoverable | 0 of 232 days | `implied_median` left NULL if it happens; never extrapolated |
+| PM-22 | Kalshi settled result must equal (settlement price > strike): catches a mis-parsed strike or result | critical | `silver.pm_market.settlement_value` (Kalshi `expiration_value`, blank in `/events` for some settled markets, so read from `/historical`): 290 of 290 settled markets have a value, 0 disagree with their result | Job exits 1 if any disagree |
+| PM-23 | Settlement value missing, or markets of one event disagree on it | recoverable | 0 missing, 0 events with several values (7 settled months, Nov open) | Logged; `gold.pm_implied_price.implied_error` is NULL without it |
+| PM-24 | First-day Kalshi ladders can be thin (few quoted strikes) | recoverable | April's first day implied $1.10 vs $2.76 settlement; other months' first days within $0.35 | Shown in `n_strikes` and `p_lowest_strike`/`p_highest_strike`; analysis can require a ladder that spans 0.50 on both sides |
+
+## Front-month natural gas futures (Rohan)
+
+Source in use: **Stooq NG.F** (continuous front-month NYMEX Henry Hub futures), daily table at
+https://stooq.com/q/d/?s=ng.f . Stooq's CSV download link is not offered there, so the table
+shown on the page (pages 1-7) was read in a browser on 2026-11-29 and saved unchanged as
+`data/stooq/ng_f_daily_2025-12_2026-11.csv` (shared Drive): 251 trading days, 2025-12-01 to
+2026-11-27; the saved file matches the page's own row sums exactly (open 791.676, high 812.562,
+low 770.519, close 790.722). `bronze/jobs/stooq_ingest.py` -> `bronze.stooq_file_raw` (one row
+per file line) -> `silver/jobs/stooq_clean.py` -> `silver.stooq_ng_futures_daily`.
+Needed because Kalshi and Polymarket settle on the front-month futures price, not Henry Hub
+spot; EIA's futures series (RNGC1) ends in April 2024.
+Yahoo Finance was tried first and dropped (FUT-1).
+
+| ID | Check / issue | Severity | Result | Handling |
+|---|---|---|---|---|
+| FUT-1 | Yahoo Finance chart API refused every request (HTTP 429) on 2026-11-29, including a retry an hour later; it is unofficial and undocumented | recoverable (design) | 0 responses stored | Dropped; Stooq is the source |
+| FUT-2 | Stooq offers no download: data read from the page table, not an API or file | recoverable (design) | 251 rows; saved file matches the page's row sums exactly | File kept in the Drive with this note; bronze keeps every line as saved |
+| FUT-3 | File header, field count, date format, numeric prices, missing close | critical | 251 of 251 lines parse | Job stops on the first bad line, silver unchanged |
+| FUT-4 | Two rows on one date | critical | 0 | Job stops; also the primary key |
+| FUT-5 | Zero or negative price, or high below low | critical | 0 | Job stops; also table CHECK constraints |
+| FUT-6 | Gaps of more than 5 calendar days between trading days | recoverable | 0 | Logged by `ng_futures_gaps` |
+| FUT-7 | Continuous contract rolls to the next month at expiry, so a change across a roll mixes two contracts | recoverable (design) | 12 months, about one roll each | Documented; prediction markets settle on whatever the front month is that day, so the continuous series is the right comparison |
+| FUT-8 | Stooq's daily close vs Kalshi's 5 PM ET settlement price: do futures reproduce Kalshi's results better than Henry Hub spot? | recoverable | Futures reproduce 290 of 290 Kalshi results (100%); spot 281 of 290 (96.9%); mean gap to Kalshi's published settlement value $0.017 | Check `ng_futures_kalshi_settlement` reports both after every load |

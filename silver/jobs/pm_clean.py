@@ -73,6 +73,7 @@ COLUMNS = {
         "traded",
         "yes_token_id",
         "rules_text",
+        "settlement_value",
     ),
     "pm_price": ("platform", "market_id", "price_date", "prob_yes", "price_source"),
 }
@@ -244,6 +245,7 @@ def polymarket_market(m: dict, e: dict, issues: Counter) -> dict:
         "traded": bool(volume and volume > 0),
         "yes_token_id": str(tokens[0]) if tokens else None,
         "rules_text": m.get("description"),
+        "settlement_value": None,  # Polymarket does not publish the price it resolved on
     }
 
 
@@ -276,6 +278,13 @@ def kalshi_rows(event_docs, historical_docs, candle_docs, issues: Counter):
             )
             for m in nested:
                 volume = to_num(m.get("volume_fp"))
+                # expiration_value: the futures price the market settled on; settled markets
+                # in /events can leave it blank while /historical has it
+                settled = to_num(m.get("expiration_value")) or to_num(
+                    historical.get(e["event_ticker"], {})
+                    .get(m["ticker"], {})
+                    .get("expiration_value")
+                )
                 if not (volume and volume > 0):
                     issues["kalshi_market_never_traded"] += 1
                 markets[m["ticker"]] = (
@@ -293,6 +302,7 @@ def kalshi_rows(event_docs, historical_docs, candle_docs, issues: Counter):
                     bool(volume and volume > 0),
                     None,
                     m.get("rules_primary"),
+                    settled,
                 )
     for doc in candle_docs:
         ticker = doc_key(doc)
