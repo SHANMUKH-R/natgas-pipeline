@@ -4,7 +4,8 @@
 -- tables join every source through it so a week only uses data that was public at the time.
 --
 -- One row per week. A week runs Saturday to Friday, the same week EIA storage uses, from
--- 2010-01-01 (a Friday, the first storage week) to the Friday on or after the run date.
+-- 2010-01-01 (a Friday, the first storage week) to the last finished week (the latest Friday
+-- before the run date), so no row has known_weather_through in the future.
 --   week_ending        the Friday that ends the week (key)
 --   week_start         the Saturday that starts it (week_ending - 6)
 --   week_of_year       ISO week number of week_ending (1..53), for weather normals by week
@@ -27,6 +28,9 @@
 --   known_cftc_report    latest report_date released before week_ending (a 3:30 PM Friday
 --                        release is after the close). Normally week_ending - 10.
 --   known_weather_through  last weather day public by the close: week_ending - 2 (Wednesday)
+-- Our price so far is the EIA Henry Hub spot price, which trades mostly in the morning, not at
+-- the futures settle; so in weeks when EIA released storage on a Friday, that Friday's spot
+-- price may be set before the report counted in known_storage_week.
 --
 -- Release dates are the sources' published schedules, not confirmed timestamps (see the
 -- quality log). Safe to re-run: CREATE ... IF NOT EXISTS only, never DROP.

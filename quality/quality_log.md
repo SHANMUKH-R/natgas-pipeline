@@ -101,12 +101,12 @@ fresh scratch schema with the same counts: 206 events, 1,138 markets, 13,778 dai
 Checks: `quality/calendar_checks.py`, run automatically after `silver/jobs/calendar_build.py`.
 Results below are from an offline dry run on 2026-11-29 (no database yet: table structure waiting
 for Shanmukh's OK), using the real CFTC natural gas report dates from the CFTC API and the EIA
-storage weeks with the team's release rules and override files. 884 weeks, 2010-01-01 to 2026-12-04.
+storage weeks with the team's release rules and override files. 883 weeks, 2010-01-01 to 2026-11-27 (the last finished week).
 
 | ID | Check / issue | Severity | Result | Handling |
 |---|---|---|---|---|
 | CAL-1 | Look-ahead: a week must only "know" data released by its close (Fri 2:30 PM ET) | critical | 0 weeks know a storage week released after the close or a CFTC report released at or after it | EIA storage (10:30 AM) counts on its release day; CFTC (3:30 PM Friday) only from the next day, so a week normally knows the previous Tuesday's report, not its own |
-| CAL-2 | Weeks are contiguous Saturday..Friday weeks from 2010-01-01 | critical | 884 weeks, all Fridays, 0 gaps | A gap or non-Friday week stops the job; the table also has CHECK constraints |
-| CAL-3 | Known CFTC report is older than usual | recoverable | 848 weeks at 10 days; 36 longer: 2013, 2018-19 and 2025 shutdowns (up to 52 days), the 2023 outage, and 5 holiday weeks at 11 days | Kept: during a shutdown the newest public report really was weeks old. Gold joins on `known_cftc_report`, never on the report of the same week |
-| CAL-4 | Known storage week is older than usual | recoverable | 881 weeks at 7 days; 1 at 14 days (2025-12-26: EIA published the 2025-12-19 week on Mon 2025-12-29) plus the current week | Kept as the schedule says; the `calendar_known_lag` check lists these after every load |
+| CAL-2 | Weeks are contiguous Saturday..Friday weeks from 2010-01-01 | critical | 883 weeks, all Fridays, 0 gaps | A gap or non-Friday week stops the job; the table also has CHECK constraints |
+| CAL-3 | Known CFTC report is older than usual | recoverable | 848 weeks at 10 days; 35 longer: 2013, 2018-19 and 2025 shutdowns (up to 52 days), the 2023 outage, and 5 holiday weeks at 11 days | Kept: during a shutdown the newest public report really was weeks old. Gold joins on `known_cftc_report`, never on the report of the same week |
+| CAL-4 | Known storage week is older than usual | recoverable | 881 weeks at 7 days; 1 at 14 days (2025-12-26: EIA published the 2025-12-19 week on Mon 2025-12-29) | Kept as the schedule says; the `calendar_known_lag` check lists these after every load |
 | CAL-5 | NOAA weather has no release date in the data | recoverable (design) | Live 2026 files checked 2026-11-29: last modified 08:07 UTC (~3 AM ET) with data through 2026-11-27 | `weather_release_date_est` = week_ending + 2 and `known_weather_through` = week_ending - 2. One observation of the lag, so it is an estimate; matches NOAA-5 (data ending 2 days before the run) |
