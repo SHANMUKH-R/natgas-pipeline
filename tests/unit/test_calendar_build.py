@@ -43,6 +43,27 @@ def test_fridays_are_contiguous_and_start_on_first_storage_week():
     assert all(b - a == timedelta(days=7) for a, b in zip(weeks, weeks[1:], strict=False))
 
 
+@pytest.mark.parametrize(
+    "today, expected",
+    [
+        ("2026-11-29", "2026-11-27"),  # Sunday -> the Friday just gone
+        ("2026-11-28", "2026-11-27"),  # Saturday
+        ("2026-11-27", "2026-11-20"),  # Friday: this week's close may not be past yet
+        ("2026-12-03", "2026-11-27"),  # Thursday
+    ],
+)
+def test_last_finished_week_is_the_latest_friday_before_today(today, expected):
+    assert cal.last_finished_week(D(today)) == D(expected)
+
+
+def test_known_weather_never_in_the_future_for_finished_weeks():
+    today = D("2026-11-29")
+    weeks = cal.fridays(cal.FIRST_WEEK, cal.last_finished_week(today))
+    rows, _ = cal.build_rows(weeks, [], [], [])
+    assert rows[-1][0] == D("2026-11-27")
+    assert all(r[COL["known_weather_through"]] < today for r in rows)
+
+
 def test_normal_week_knows_previous_storage_week_and_previous_tuesday_report():
     weeks = cal.fridays(D("2021-01-01"), D("2021-03-31"))
     rows, issues = cal.build_rows(weeks, normal_storage(weeks), normal_cftc(weeks), [])
