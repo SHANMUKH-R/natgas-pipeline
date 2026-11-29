@@ -1,9 +1,12 @@
 """silver.eia_storage_weekly + silver.cftc_cot_weekly + silver.eia_spot_price_daily
 -> silver.calendar_weekly (the shared weekly calendar).
 
-One row per Saturday..Friday week from 2010-01-01 to the Friday on or after today. For each
-week it records when each source published its data about that week, and which data was
-already public by the week's close, so gold tables can join without look-ahead.
+One row per Saturday..Friday week from 2010-01-01 to the last finished week (the latest Friday
+before the run date; an unfinished week gets no row, and one left by an earlier run is
+removed). For each week it records when each
+source published its data about that week, and which data was already public by the week's
+close, so gold tables can join without look-ahead. Creates the table first if it is missing
+(runs silver/tables/calendar_weekly.sql, which is safe to re-run).
 
 Usage:
     make run JOB=silver/jobs/calendar_build.py
@@ -13,6 +16,9 @@ Timing rules (all US Eastern time; the "close" is the 2:30 PM NYMEX natural gas 
     CFTC COT      released 3:30 PM on release_date_est  -> public from the next day
     NOAA weather  files update about 3 AM with data through two days earlier
                   (checked against the live 2026 files on 2026-11-29)
+Our price so far is the EIA Henry Hub spot price, which trades mostly in the morning, not at
+the futures settle; so in the weeks when EIA released storage on a Friday, that Friday's spot
+price may be set before the report counted as "known" for the week.
 
 Critical (job stops, silver is not changed):
     - silver.eia_storage_weekly or silver.cftc_cot_weekly is empty
@@ -37,6 +43,7 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TABLE = "silver.calendar_weekly"
+DDL_FILE = REPO_ROOT / "silver" / "tables" / "calendar_weekly.sql"
 FIRST_WEEK = date(2010, 1, 1)  # a Friday: the first EIA storage week the project uses
 WEATHER_LAG_DAYS = 2  # NOAA day d is public by ~3 AM ET on d + 2
 WITHDRAWAL_MONTHS = {11, 12, 1, 2, 3}
@@ -74,6 +81,11 @@ def fridays(start: date, end: date) -> list[date]:
     """Every week_ending from the week containing `start` to the week containing `end`."""
     first, last = week_ending_for(start), week_ending_for(end)
     return [first + timedelta(weeks=i) for i in range((last - first).days // 7 + 1)]
+
+
+def last_finished_week(today: date) -> date:
+    """The latest Friday strictly before `today` (on a Friday, that day's close is not past)."""
+    return today - timedelta(days=(today.weekday() - 4) % 7 or 7)
 
 
 def gas_season(week_ending: date) -> str:
@@ -187,6 +199,7 @@ def upsert(conn, rows: list[tuple]) -> None:
     cols = ", ".join(COLUMNS)
     updates = ",\n                ".join(f"{c} = EXCLUDED.{c}" for c in COLUMNS[1:])
     with conn.cursor() as cur:
+        cur.execute(DDL_FILE.read_text())
         cur.execute(
             f"CREATE TEMP TABLE calendar_stage (LIKE {TABLE} INCLUDING DEFAULTS) ON COMMIT DROP"
         )
@@ -202,6 +215,11 @@ def upsert(conn, rows: list[tuple]) -> None:
                 updated_at = NOW()
             """
         )
+        # A week after the last finished one (e.g. written by an older run) is not finished
+        # yet: remove it so no row has known_weather_through in the future. Own table only.
+        cur.execute(f"DELETE FROM {TABLE} WHERE week_ending > %s", (rows[-1][0],))
+        if cur.rowcount:
+            log.info("removed %d unfinished week(s) after %s", cur.rowcount, rows[-1][0])
     conn.commit()
 
 
@@ -238,7 +256,8 @@ def main() -> int:
             log.error("CRITICAL storage or CFTC silver table is empty -- run their jobs first")
             return 1
         try:
-            rows, issues = build_rows(fridays(FIRST_WEEK, date.today()), storage, cftc, prices)
+            weeks = fridays(FIRST_WEEK, last_finished_week(date.today()))
+            rows, issues = build_rows(weeks, storage, cftc, prices)
         except CriticalError as exc:
             log.error("CRITICAL %s -- job stopped, silver unchanged", exc)
             return 1
