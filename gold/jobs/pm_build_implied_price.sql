@@ -3,7 +3,7 @@
 
 INSERT INTO gold.pm_implied_price (
     event_id, price_date, close_date, days_to_close, n_strikes, p_lowest_strike,
-    p_highest_strike, implied_median, futures_close, futures_date, settlement_value,
+    p_highest_strike, n_crossings, implied_median, futures_close, futures_date, settlement_value,
     implied_error
 )
 WITH points AS (
@@ -59,18 +59,22 @@ settlements AS (
     GROUP BY event_id
 ),
 
-crossing AS (
-    -- first strike where P(above) is still >= 0.50 and the next strike is below 0.50
-    SELECT DISTINCT ON (event_id, price_date)
+crossings AS (
+    -- strikes where P(above) drops from >= 0.50 to < 0.50 at the next strike; a clean ladder
+    -- has exactly one. Empty-book bid/ask midpoints (about 0.495 to 0.505) can add more.
+    SELECT
         event_id,
         price_date,
-        threshold
-        + (prob_yes - 0.5) / (prob_yes - next_prob) * (next_threshold - threshold)
-            AS implied_median
+        COUNT(*) AS n_crossings,
+        MIN(
+            threshold
+            + (prob_yes - 0.5) / (prob_yes - next_prob) * (next_threshold - threshold)
+        ) AS crossing_price
     FROM ladder
     WHERE prob_yes >= 0.5 AND next_prob < 0.5
-    ORDER BY event_id ASC, price_date ASC, threshold ASC
+    GROUP BY event_id, price_date
 )
+
 
 SELECT
     d.event_id,
@@ -80,13 +84,15 @@ SELECT
     d.n_strikes,
     d.p_lowest_strike,
     d.p_highest_strike,
-    c.implied_median,
+    COALESCE(c.n_crossings, 0) AS n_crossings,
+    CASE WHEN c.n_crossings = 1 THEN c.crossing_price END AS implied_median,
     f.close_price AS futures_close,
     f.trade_date AS futures_date,
     sv.settlement_value,
-    c.implied_median - sv.settlement_value AS implied_error
+    CASE WHEN c.n_crossings = 1 THEN c.crossing_price - sv.settlement_value END
+        AS implied_error
 FROM days AS d
-LEFT JOIN crossing AS c
+LEFT JOIN crossings AS c
     ON d.event_id = c.event_id AND d.price_date = c.price_date
 LEFT JOIN settlements AS sv
     ON d.event_id = sv.event_id

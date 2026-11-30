@@ -22,7 +22,7 @@ Recoverable (counted and logged, rows still written):
     - resolved markets first priced on or after their close day (no forecast rows)
     - forecasts taken from a price more than 2 days before the horizon (days_stale > 2)
     - forecasts taken from a market's first price (Polymarket 0.50 placeholders)
-    - Kalshi days whose ladder never crosses 0.50 (implied_median NULL)
+    - Kalshi days whose ladder does not cross 0.50 exactly once (implied_median NULL)
 """
 
 from __future__ import annotations
@@ -145,6 +145,19 @@ def recoverable(conn, schema: str, silver_schema: str = "silver") -> None:
         )
         no_median, days = cur.fetchone()
         report("pm_gold_no_median", "recoverable", no_median == 0, f"{no_median} of {days} days")
+        run(
+            f"SELECT n_crossings, COUNT(*) FROM {schema}.pm_implied_price "
+            f"GROUP BY n_crossings ORDER BY n_crossings"
+        )
+        by_n = dict(cur.fetchall())
+        not_one = sum(n for k, n in by_n.items() if k != 1)
+        report(
+            "pm_gold_ladder_crossings",
+            "recoverable",
+            not_one == 0,
+            f"{not_one} of {sum(by_n.values())} days do not cross 0.50 exactly once "
+            f"(days by crossings: {by_n}); implied_median left NULL on those days",
+        )
         run(
             f"SELECT COUNT(*) FILTER (WHERE futures_close IS NULL), COUNT(*) "
             f"FROM {schema}.pm_implied_price"

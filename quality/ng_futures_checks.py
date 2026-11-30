@@ -7,7 +7,7 @@ Critical:
     ng_futures_prices_positive     no zero or negative price (also a table CHECK)
 Recoverable:
     ng_futures_gaps                gaps longer than 5 calendar days between trading days
-    ng_futures_rolls               month-start rolls of the continuous contract (design caveat)
+    ng_futures_rolls               design note on contract rolls (FUT-7); reports, never fails
     ng_futures_kalshi_settlement   Kalshi "close above $X" results reproduced from the futures close
                               on each market's close date, vs the same test with Henry Hub spot
 """
@@ -98,9 +98,9 @@ def run_checks(
         _report(
             "ng_futures_rolls",
             "recoverable",
-            False,
-            f"continuous contract spans {rolls} months, about one roll each; a day-to-day change "
-            "across a roll mixes two contracts (design caveat, see quality log)",
+            True,
+            f"design note: continuous contract spans {rolls} months, about one roll each; a "
+            "change across a roll mixes two contracts (FUT-7)",
         )
 
         markets, fut, spot, not_same_day, _, gap = q(SETTLEMENT_SQL)[0]
