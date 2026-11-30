@@ -198,3 +198,60 @@ def test_kalshi_rows_uses_historical_and_skips_empty_days():
     assert mk[0][4] == 3.299 and mk[0][9] is True
     assert issues["kalshi_event_markets_from_historical"] == 1
     assert issues["kalshi_day_without_trade_or_quotes"] == 1
+
+
+def kalshi_market(**over):
+    m = {
+        "event_ticker": "E1",
+        "ticker": "M1",
+        "floor_strike": 2.9,
+        "result": "yes",
+        "volume_fp": "5",
+        "status": "finalized",
+    }
+    return {**m, **over}
+
+
+def test_kalshi_settlement_value_read_from_market():
+    events = [
+        {
+            "response": {
+                "events": [
+                    {"event_ticker": "E1", "markets": [kalshi_market(expiration_value="2.9340")]}
+                ]
+            }
+        }
+    ]
+    _, mk, _ = pm.kalshi_rows(events, [], [], Counter())
+    assert mk[0][pm.COLUMNS["pm_market"].index("settlement_value")] == 2.934
+
+
+def test_kalshi_blank_settlement_value_falls_back_to_historical():
+    events = [
+        {
+            "response": {
+                "events": [{"event_ticker": "E1", "markets": [kalshi_market(expiration_value="")]}]
+            }
+        }
+    ]
+    hist = [{"fetched_at": 1, "response": {"markets": [kalshi_market(expiration_value="3.012")]}}]
+    _, mk, _ = pm.kalshi_rows(events, hist, [], Counter())
+    assert mk[0][pm.COLUMNS["pm_market"].index("settlement_value")] == 3.012
+
+
+def test_open_kalshi_market_has_no_settlement_value():
+    events = [
+        {
+            "response": {
+                "events": [
+                    {
+                        "event_ticker": "E1",
+                        "markets": [kalshi_market(result="", status="active", expiration_value="")],
+                    }
+                ]
+            }
+        }
+    ]
+    _, mk, _ = pm.kalshi_rows(events, [], [], Counter())
+    assert mk[0][pm.COLUMNS["pm_market"].index("settlement_value")] is None
+    assert len(mk[0]) == len(pm.COLUMNS["pm_market"])
