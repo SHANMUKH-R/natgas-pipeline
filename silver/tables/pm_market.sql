@@ -13,6 +13,9 @@
 --   settlement_value  Kalshi only: the front-month futures price the market settled on
 --                 (Kalshi expiration_value), the same for every market in an event; NULL for
 --                 open markets and for Polymarket, which does not publish one
+--   closed_time   Polymarket only: when the market actually closed (closedTime). Touch
+--                 markets resolve as soon as the level is hit, often days before period_end.
+--                 NULL for Kalshi (closes at period_end) and for open markets
 --
 -- Safe to re-run: CREATE ... IF NOT EXISTS only, never DROP.
 
@@ -32,6 +35,7 @@ CREATE TABLE IF NOT EXISTS silver.pm_market (
     yes_token_id TEXT,
     rules_text TEXT,
     settlement_value NUMERIC,
+    closed_time TIMESTAMPTZ,
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     CONSTRAINT pm_market_pk PRIMARY KEY (platform, market_id),
     CONSTRAINT pm_market_event_fk FOREIGN KEY (platform, event_id)
@@ -45,6 +49,7 @@ CREATE TABLE IF NOT EXISTS silver.pm_market (
 
 -- Added 2026-11-29; for a table created before that (CREATE ... IF NOT EXISTS skips it):
 ALTER TABLE silver.pm_market ADD COLUMN IF NOT EXISTS settlement_value NUMERIC;
+ALTER TABLE silver.pm_market ADD COLUMN IF NOT EXISTS closed_time TIMESTAMPTZ;
 
 COMMENT ON TABLE silver.pm_market IS
 'Kalshi + Polymarket natural gas markets with parsed threshold, direction and rule. Owner: Rohan.';

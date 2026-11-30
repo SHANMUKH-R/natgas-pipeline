@@ -14,6 +14,15 @@
 --                   before it). Only from the contract switch near month end (FUT-7) is this
 --                   the contract the event settles on; earlier it is the expiring contract
 --   futures_date    the trading day futures_close is from
+--   expiry_date     third-last CME business day of the event's month: the expiring contract
+--                   stops trading; from then on the nearest contract is the settling one
+--   settling_contract  price_date >= expiry_date: futures_close is the contract this event
+--                   settles on. Before it, futures_close is the expiring contract, and levels
+--                   are not comparable (implied minus futures averaged +0.24 to +0.35 in May,
+--                   October and November)
+--   roll_window     price_date within the 5th-last to 3rd-last business days, when Stooq's
+--                   continuous series switches contract: daily futures changes there mix two
+--                   contracts, so lead-lag on daily changes leaves these days out
 --   settlement_value  the futures price the event actually settled on (Kalshi
 --                   expiration_value, silver.pm_market); NULL until the event settles
 --   implied_error   implied_median - settlement_value: how far the market's expectation was
@@ -39,6 +48,9 @@ CREATE TABLE IF NOT EXISTS gold.pm_implied_price (
     implied_median NUMERIC,
     futures_close NUMERIC,
     futures_date DATE,
+    expiry_date DATE NOT NULL,
+    settling_contract BOOLEAN NOT NULL,
+    roll_window BOOLEAN NOT NULL,
     settlement_value NUMERIC,
     implied_error NUMERIC,
     built_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -50,6 +62,12 @@ CREATE TABLE IF NOT EXISTS gold.pm_implied_price (
         n_crossings >= 0 AND (implied_median IS NULL OR n_crossings = 1)
     )
 );
+
+-- Added 2026-11-30; for a table created before that (CREATE ... IF NOT EXISTS skips it). On
+-- such a table these columns are nullable; the build fills them on every row.
+ALTER TABLE gold.pm_implied_price ADD COLUMN IF NOT EXISTS expiry_date DATE;
+ALTER TABLE gold.pm_implied_price ADD COLUMN IF NOT EXISTS settling_contract BOOLEAN;
+ALTER TABLE gold.pm_implied_price ADD COLUMN IF NOT EXISTS roll_window BOOLEAN;
 
 COMMENT ON TABLE gold.pm_implied_price IS
 'Kalshi month-end gas price implied by the strike ladder, per day (Q4). Owner: Rohan.';

@@ -2,9 +2,15 @@
 -- Owner: Rohan. Built by gold/jobs/pm_build.py from silver.pm_event, pm_market and pm_price.
 -- One row per resolved market per forecast horizon: what the market said horizon_days before
 -- it closed, next to what happened. Serves Question 4 (how accurate were the odds?).
---   close_date      Eastern-time date the market closed (rules are written in Eastern time)
+--   scheduled_close_date  Eastern-time date the market was scheduled to close (period_end)
+--   close_date      Eastern-time date it actually closed: the earlier of the schedule and
+--                   Polymarket's closedTime (a touch market resolves as soon as the level is
+--                   hit). Horizons count back from this date, so no forecast is scored after
+--                   the answer was known
+--   closed_early    close_date < scheduled_close_date
 --   horizon_days    1, 3, 7 or 14 days before close_date
---   price_date      last daily price on or before close_date - horizon_days
+--   price_date      last daily price on or before close_date - horizon_days, skipping Kalshi
+--                   empty-book midpoints (bid/ask spread above 0.50; PM-25)
 --   days_stale      (close_date - horizon_days) - price_date; 0 = priced that very day
 --   first_point     TRUE when this is the market's first daily price (Polymarket histories
 --                   often start at a 0.50 placeholder before anyone trades)
@@ -24,7 +30,9 @@ CREATE TABLE IF NOT EXISTS gold.pm_forecast (
     threshold NUMERIC,
     traded BOOLEAN NOT NULL,
     volume NUMERIC,
+    scheduled_close_date DATE NOT NULL,
     close_date DATE NOT NULL,
+    closed_early BOOLEAN NOT NULL,
     horizon_days INTEGER NOT NULL,
     price_date DATE NOT NULL,
     days_stale INTEGER NOT NULL,
@@ -39,8 +47,14 @@ CREATE TABLE IF NOT EXISTS gold.pm_forecast (
     CONSTRAINT pm_forecast_stale_ck CHECK (days_stale >= 0),
     CONSTRAINT pm_forecast_prob_ck CHECK (prob_yes BETWEEN 0 AND 1),
     CONSTRAINT pm_forecast_outcome_ck CHECK (outcome IN (0, 1)),
-    CONSTRAINT pm_forecast_brier_ck CHECK (brier BETWEEN 0 AND 1)
+    CONSTRAINT pm_forecast_brier_ck CHECK (brier BETWEEN 0 AND 1),
+    CONSTRAINT pm_forecast_close_ck CHECK (close_date <= scheduled_close_date)
 );
+
+-- Added 2026-11-30; for a table created before that (CREATE ... IF NOT EXISTS skips it). On
+-- such a table these columns are nullable; the build fills them on every row.
+ALTER TABLE gold.pm_forecast ADD COLUMN IF NOT EXISTS scheduled_close_date DATE;
+ALTER TABLE gold.pm_forecast ADD COLUMN IF NOT EXISTS closed_early BOOLEAN;
 
 COMMENT ON TABLE gold.pm_forecast IS
 'Prediction-market forecast at 1/3/7/14 days before close vs the result (Q4). Owner: Rohan.';
