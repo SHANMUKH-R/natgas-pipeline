@@ -74,8 +74,16 @@ COLUMNS = {
         "yes_token_id",
         "rules_text",
         "settlement_value",
+        "closed_time",
     ),
-    "pm_price": ("platform", "market_id", "price_date", "prob_yes", "price_source"),
+    "pm_price": (
+        "platform",
+        "market_id",
+        "price_date",
+        "prob_yes",
+        "price_source",
+        "bid_ask_spread",
+    ),
 }
 KEYS = {
     "pm_event": ("platform", "event_id"),
@@ -133,14 +141,16 @@ def candle_close(part: dict | None):
     return part.get("close_dollars", part.get("close"))
 
 
-def candle_price(candle: dict) -> tuple[float, str] | None:
-    """(probability, source) for one Kalshi daily candle, or None if nothing traded or quoted."""
+def candle_price(candle: dict) -> tuple[float, str, float | None] | None:
+    """(probability, source, bid/ask spread) for one Kalshi daily candle, or None if nothing
+    traded or quoted. The spread is kept for midpoints only: an empty order book (bid about
+    0.01, ask about 0.99) gives a midpoint near 0.50 that is not a forecast."""
     close = candle_close(candle.get("price"))
     if close is not None:
-        return float(close), "trade_price"
+        return float(close), "trade_price", None
     bid, ask = candle_close(candle.get("yes_bid")), candle_close(candle.get("yes_ask"))
     if bid is not None and ask is not None:
-        return (float(bid) + float(ask)) / 2, "bid_ask_mid"
+        return (float(bid) + float(ask)) / 2, "bid_ask_mid", round(float(ask) - float(bid), 4)
     return None
 
 
@@ -208,7 +218,9 @@ def polymarket_rows(search_docs: list[dict], price_docs: list[dict], issues: Cou
         days = daily_last([(eastern_date(p["t"]), float(p["p"])) for p in history])
         if len(days) < len(history):
             issues["polymarket_several_points_one_day"] += len(history) - len(days)
-        prices += [("polymarket", by_token[token], d, p, "trade_price") for d, p in days.items()]
+        prices += [
+            ("polymarket", by_token[token], d, p, "trade_price", None) for d, p in days.items()
+        ]
     return list(events.values()), [tuple(m.values()) for m in markets.values()], prices
 
 
@@ -246,6 +258,9 @@ def polymarket_market(m: dict, e: dict, issues: Counter) -> dict:
         "yes_token_id": str(tokens[0]) if tokens else None,
         "rules_text": m.get("description"),
         "settlement_value": None,  # Polymarket does not publish the price it resolved on
+        # when the market actually closed: a touch market resolves as soon as the level is hit,
+        # often days before its scheduled end
+        "closed_time": to_ts(m.get("closedTime")) if m.get("closed") else None,
     }
 
 
@@ -303,6 +318,7 @@ def kalshi_rows(event_docs, historical_docs, candle_docs, issues: Counter):
                     None,
                     m.get("rules_primary"),
                     settled,
+                    None,  # Kalshi markets close at their scheduled close_time (period_end)
                 )
     for doc in candle_docs:
         ticker = doc_key(doc)

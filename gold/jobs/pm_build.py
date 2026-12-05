@@ -16,13 +16,16 @@ Usage:
 
 Critical (job stops, the transaction is rolled back, gold is not changed):
     - either table comes out empty
-    - a resolved market priced before its last day gets no 1-day forecast row
+    - a resolved market with a usable price (not an empty-book midpoint) before the day it
+      actually closed gets no 1-day forecast row
 Recoverable (counted and logged, rows still written):
     - resolved markets with no daily prices (no forecast rows; see PM-4)
-    - resolved markets first priced on or after their close day (no forecast rows)
+    - resolved markets with no usable price before the day they actually closed (no rows)
     - forecasts taken from a price more than 2 days before the horizon (days_stale > 2)
     - forecasts taken from a market's first price (Polymarket 0.50 placeholders)
     - Kalshi days whose ladder does not cross 0.50 exactly once (implied_median NULL)
+    - markets that closed before their scheduled end (horizons count back from the real close)
+    - days on which futures_close is already the settling contract (design note, FUT-7)
 """
 
 from __future__ import annotations
@@ -86,8 +89,11 @@ def build(conn, schema: str, silver_schema: str = "silver") -> dict[str, int]:
             WHERE m.resolved_yes IS NOT NULL
               AND EXISTS (SELECT 1 FROM silver.pm_price AS p
                           WHERE p.platform = m.platform AND p.market_id = m.market_id
-                            AND p.price_date
-                                <= (m.period_end AT TIME ZONE 'America/New_York')::DATE - 1)
+                            AND (p.bid_ask_spread IS NULL OR p.bid_ask_spread <= 0.5)
+                            AND p.price_date <= LEAST(
+                                (m.period_end AT TIME ZONE 'America/New_York')::DATE,
+                                (m.closed_time AT TIME ZONE 'America/New_York')::DATE
+                            ) - 1)
               AND NOT EXISTS (SELECT 1 FROM {schema}.pm_forecast AS f
                               WHERE f.platform = m.platform AND f.market_id = m.market_id
                                 AND f.horizon_days = 1)
@@ -124,14 +130,22 @@ def recoverable(conn, schema: str, silver_schema: str = "silver") -> None:
             WHERE m.resolved_yes IS NOT NULL
               AND NOT EXISTS (SELECT 1 FROM silver.pm_price AS p
                               WHERE p.platform = m.platform AND p.market_id = m.market_id
-                                AND p.price_date
-                                    <= (m.period_end AT TIME ZONE 'America/New_York')::DATE - 1)
+                                AND (p.bid_ask_spread IS NULL OR p.bid_ask_spread <= 0.5)
+                                AND p.price_date <= LEAST(
+                                    (m.period_end AT TIME ZONE 'America/New_York')::DATE,
+                                    (m.closed_time AT TIME ZONE 'America/New_York')::DATE
+                                ) - 1)
               AND EXISTS (SELECT 1 FROM silver.pm_price AS p
                           WHERE p.platform = m.platform AND p.market_id = m.market_id)
             """
         )
         n = cur.fetchone()[0]
-        report("pm_gold_priced_only_at_close", "recoverable", n == 0, f"markets={n}")
+        report(
+            "pm_gold_priced_only_at_close",
+            "recoverable",
+            n == 0,
+            f"markets with no usable price before their last day={n}",
+        )
         run(
             f"SELECT COUNT(*) FILTER (WHERE days_stale > 2), COUNT(*) FILTER (WHERE first_point), "
             f"COUNT(*) FROM {schema}.pm_forecast"
@@ -145,6 +159,31 @@ def recoverable(conn, schema: str, silver_schema: str = "silver") -> None:
         )
         no_median, days = cur.fetchone()
         report("pm_gold_no_median", "recoverable", no_median == 0, f"{no_median} of {days} days")
+        run(
+            f"SELECT COUNT(DISTINCT market_id) FILTER (WHERE closed_early), "
+            f"COUNT(DISTINCT market_id) FROM {schema}.pm_forecast"
+        )
+        early, markets = cur.fetchone()
+        report(
+            "pm_gold_closed_early",
+            "recoverable",
+            early == 0,
+            f"{early} of {markets} markets closed before their scheduled end; horizons count "
+            "back from the actual close",
+        )
+        run(
+            f"SELECT COUNT(*) FILTER (WHERE settling_contract), "
+            f"COUNT(*) FILTER (WHERE settling_contract AND implied_median IS NOT NULL), "
+            f"COUNT(*) FILTER (WHERE roll_window) FROM {schema}.pm_implied_price"
+        )
+        settling, settling_median, roll = cur.fetchone()
+        report(
+            "pm_gold_settling_contract_days",
+            "recoverable",
+            True,
+            f"design note: futures_close is the settling contract on {settling} days "
+            f"({settling_median} with a median); {roll} days in a roll window (FUT-7)",
+        )
         run(
             f"SELECT n_crossings, COUNT(*) FROM {schema}.pm_implied_price "
             f"GROUP BY n_crossings ORDER BY n_crossings"

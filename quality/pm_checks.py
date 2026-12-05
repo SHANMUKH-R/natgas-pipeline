@@ -26,6 +26,8 @@ Checks:
                                          > threshold); catches a mis-parsed strike or result
     pm_settlement_value     recoverable  settled Kalshi markets without a settlement value, and
                                          events whose markets disagree on it
+    pm_empty_book_midpoints recoverable  Kalshi midpoints from an empty order book (spread > 0.50)
+    pm_closed_early         recoverable  Polymarket markets that closed before their scheduled end
 """
 
 from __future__ import annotations
@@ -244,6 +246,26 @@ def run_checks(conn, schema: str = "silver", expected: dict[str, int] | None = N
             "recoverable",
             no_value == 0 and multi == 0,
             f"settled_without_value={no_value} events_with_several_values={multi}",
+        )
+        empty_book, mids = q(
+            "SELECT COUNT(*) FILTER (WHERE bid_ask_spread > 0.5), "
+            "COUNT(*) FILTER (WHERE price_source = 'bid_ask_mid') FROM {s}.pm_price"
+        )[0]
+        _report(
+            "pm_empty_book_midpoints",
+            "recoverable",
+            empty_book == 0,
+            f"kalshi midpoint days with spread > 0.50: {empty_book} of {mids} (gold skips them)",
+        )
+        early, closed = q(
+            "SELECT COUNT(*) FILTER (WHERE closed_time < period_end - INTERVAL '1 day'), "
+            "COUNT(closed_time) FROM {s}.pm_market WHERE platform = 'polymarket'"
+        )[0]
+        _report(
+            "pm_closed_early",
+            "recoverable",
+            early == 0,
+            f"polymarket markets closed more than a day before period_end: {early} of {closed}",
         )
     return 1 if failed else 0
 

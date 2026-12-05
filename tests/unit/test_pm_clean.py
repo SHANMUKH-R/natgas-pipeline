@@ -80,12 +80,17 @@ def test_closed_market_without_clean_result_is_null():
 
 
 def test_candle_price_live_historical_and_midpoint():
-    assert pm.candle_price({"price": {"close_dollars": "0.7100"}}) == (0.71, "trade_price")
-    assert pm.candle_price({"price": {"close": "0.42"}}) == (0.42, "trade_price")
+    assert pm.candle_price({"price": {"close_dollars": "0.7100"}}) == (0.71, "trade_price", None)
+    assert pm.candle_price({"price": {"close": "0.42"}}) == (0.42, "trade_price", None)
     mid = pm.candle_price(
         {"price": {"close": None}, "yes_bid": {"close": "0.25"}, "yes_ask": {"close": "0.33"}}
     )
     assert mid[1] == "bid_ask_mid" and mid[0] == pytest.approx(0.29)
+    assert mid[2] == pytest.approx(0.08)
+    empty = pm.candle_price(
+        {"price": {}, "yes_bid": {"close": "0.01"}, "yes_ask": {"close": "0.99"}}
+    )
+    assert empty == (pytest.approx(0.50), "bid_ask_mid", pytest.approx(0.98))
     assert pm.candle_price({"price": {}}) is None
 
 

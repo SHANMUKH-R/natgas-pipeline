@@ -1,10 +1,12 @@
 -- silver -> gold.pm_forecast. Run by gold/jobs/pm_build.py ("gold." is swapped for a scratch
 -- schema in test runs). Rows: every resolved market x horizon that had a price by then.
+-- Horizons count back from the day the market actually closed (Polymarket touch markets can
+-- close days early), and empty-book Kalshi midpoints (spread above 0.50) are not forecasts.
 
 INSERT INTO gold.pm_forecast (
     platform, market_id, event_id, period_type, rule_type, direction, threshold, traded,
-    volume, close_date, horizon_days, price_date, days_stale, first_point, prob_yes,
-    price_source, outcome, brier
+    volume, scheduled_close_date, close_date, closed_early, horizon_days, price_date,
+    days_stale, first_point, prob_yes, price_source, outcome, brier
 )
 WITH resolved AS (
     SELECT
@@ -17,7 +19,11 @@ WITH resolved AS (
         m.threshold,
         m.traded,
         m.volume,
-        (m.period_end AT TIME ZONE 'America/New_York')::DATE AS close_date,
+        (m.period_end AT TIME ZONE 'America/New_York')::DATE AS scheduled_close_date,
+        LEAST(
+            (m.period_end AT TIME ZONE 'America/New_York')::DATE,
+            (m.closed_time AT TIME ZONE 'America/New_York')::DATE
+        ) AS close_date,
         CASE WHEN m.resolved_yes THEN 1 ELSE 0 END AS outcome
     FROM silver.pm_market AS m
     INNER JOIN silver.pm_event AS e
@@ -48,7 +54,9 @@ SELECT
     r.threshold,
     r.traded,
     r.volume,
+    r.scheduled_close_date,
     r.close_date,
+    r.close_date < r.scheduled_close_date AS closed_early,
     h.horizon_days,
     p.price_date,
     (r.close_date - h.horizon_days) - p.price_date AS days_stale,
@@ -71,6 +79,7 @@ INNER JOIN LATERAL (
         pp.platform = r.platform
         AND pp.market_id = r.market_id
         AND pp.price_date <= r.close_date - h.horizon_days
+        AND (pp.bid_ask_spread IS NULL OR pp.bid_ask_spread <= 0.5)
     ORDER BY pp.price_date DESC
     LIMIT 1
 ) AS p ON TRUE;
