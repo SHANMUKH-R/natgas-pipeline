@@ -31,6 +31,8 @@ silver/reference/   small reviewed lookup files a silver job reads (each row cit
 gold/tables/        serving tables
 gold/jobs/          silver -> gold jobs
 quality/            quality log + quality checks
+analysis/           read-only analysis scripts, one per question: q<N>_<topic>.py
+analysis/figures/   the charts those scripts write (PNG)
 tests/unit/         tests for parsing/helper functions
 tests/integration/  tests that touch the database
 ```
