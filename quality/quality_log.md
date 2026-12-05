@@ -132,6 +132,24 @@ commits; a failed critical check rolls the whole load back. Results below are fr
 | GOLD-8 | Storage released on a Friday morning is counted as public at that Friday's close, but the price is the EIA daily spot price, not a 2:30 PM settle | recoverable (design) | 22 weeks have a storage release on the week's Friday (holiday schedule) | Kept. Noted as a limit for those weeks until a settle price is loaded |
 | GOLD-9 | A zero or negative price has no percent change | recoverable | WTI was -36.98 on Mon 2020-04-20, but no Friday close is zero or negative: 0 weeks affected | Rule in place: WTI change columns are NULL when either week's price is not above zero |
 
+## Daily serving table `gold.daily_natgas` (Shanmukh)
+
+One row per calendar day: Henry Hub and WTI spot price and US degree days of that day, for
+day-by-day event views (the weekly table keeps one Friday close per week). Checks:
+`quality/daily_natgas_checks.py`, run inside `gold/jobs/daily_natgas_build.py` before it commits;
+a failed critical check rolls the whole load back. Results below are from a build on a local copy
+of the shared silver tables on 2026-11-30, run twice with the same result: 6,175 days, 2010-01-01
+to 2026-11-27, 5 columns.
+
+| ID | Check / issue | Severity | Result | Handling |
+|---|---|---|---|---|
+| DAY-1 | One row per calendar day, no gaps and no repeats | critical | 6,175 rows = 6,175 days from 2010-01-01 to 2026-11-27 | Days come from a generated series, not from the sources, so a day with no price and no weather still has a row. Also the primary key |
+| DAY-2 | Errors in the SQL transform (wrong join, wrong weighting, wrong commodity) | critical | 6,175 rows x 5 columns recomputed in Python from the silver tables: 0 values differ | `expected_rows` is a second implementation of the table; any difference stops the job. Unit tests cover it with hand-checkable data |
+| DAY-3 | The two serving tables must agree: the highest and lowest daily price inside each week must equal `gold.weekly_natgas.hh_week_high` and `hh_week_low` | recoverable | 881 weeks compared, 0 different. The week ending 2010-01-01 starts on 2009-12-26, before this table does, and is left out | A difference means the two tables were built from different loads; rebuild the older one |
+| DAY-4 | Weekdays without a Henry Hub price | recoverable | 141 of 4,408 weekdays up to 2026-11-24 (holidays, and days EIA published without a value); 0 prices on a weekend | Left NULL, never filled or carried forward. A chart draws the priced days only |
+| DAY-5 | The newest rows have weather but no price yet | recoverable | Price loaded to 2026-11-24, weather to 2026-11-27: 3 rows with degree days only | Kept with NULL prices; the next run fills them once EIA publishes |
+| DAY-6 | A row is keyed by the day a value describes, not the day it became public (prices come out the next business day, degree days about two days later, see CAL-5) | recoverable (design) | All 6,175 rows | For looking back at an event only. Anything that must use only what the market could see uses `gold.weekly_natgas`, which joins through the calendar's `known_*` columns |
+
 ## Prediction-market gold tables (Rohan)
 
 `gold.pm_forecast` (each resolved market's probability 1, 3, 7 and 14 days before close, next to
