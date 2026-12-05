@@ -6,15 +6,18 @@ job continues. Automated checks live next to this file (`quality/<source>_checks
 ## NOAA degree days (Sravana)
 
 Checks: `quality/noaa_checks.py`, run automatically after every bronze and silver load.
-Results below are from the first full load on 2026-11-22 (85 files, 2010-01-01 to 2026-11-20).
+First full load on 2026-11-22 (85 files, 2010-01-01 to 2026-11-20); the 2026 files were reloaded
+on 2026-11-24 and 2026-11-29. Results below are from the frozen data (last load 2026-11-29: 85
+files, 2010-01-01 to 2026-11-27, 2,774 bronze lines, 37,050 silver rows holding 67,925 values),
+re-checked read-only on 2026-12-05 with `uv run python quality/noaa_checks.py`: all checks pass.
 
 | ID | Check / issue | Severity | Result | Handling |
 |---|---|---|---|---|
-| NOAA-1 | Missing-value codes or sentinels (blank, `M`, `-9999`, values above 150) in the in-scope rows | recoverable | 0 of 67,848 in-scope values (0 across all regions) | Re-checked after every load; any future one becomes NULL in silver and is counted here |
+| NOAA-1 | Missing-value codes or sentinels (blank, `M`, `-9999`, values above 150) in the in-scope rows | recoverable | 0 of 67,925 in-scope values (0 across all regions) | Re-checked after every load; any future one becomes NULL in silver and is counted here |
 | NOAA-2 | File structure: Product/Regions/Weights + `Region\|` header, every row has one value per date | critical | 85 of 85 files pass | A bad file stops the silver job; silver is left unchanged |
 | NOAA-3 | Gas-weighted HDD exists only for the US and the 9 census divisions (no states, no CDD) | recoverable (design) | Confirmed in `UtilityGas.Heating.txt`, 2010-2026 | US gets both gas- and population-weighted HDD; PA/TX/NY/CA and all CDD use population weighting. `weighting` column says which |
-| NOAA-4 | Current-year files change daily, so each run reloads them as a new version | recoverable | Re-run with no NOAA change: 0 new lines, 85 files skipped | Bronze keeps every version (grows by ~146 lines per day of updates); silver reads only the latest version of each file |
-| NOAA-5 | Gaps in the daily series; latest day lags the run date | recoverable | 0 missing days in all 11 series; data ends 2026-11-20 on a 2026-11-22 run | `noaa_date_gaps` check logs any gap; silver row count must equal regions x days in bronze (critical, passes: 67,848 = 67,848) |
+| NOAA-4 | Current-year files change daily, so each run reloads them as a new version | recoverable | Re-run with no NOAA change: 0 new lines, 85 files skipped. The 2026-11-24 and 2026-11-29 runs each added a new version of the 5 changed 2026 files (146 lines each): 95 versions of 85 files | Bronze keeps every version (grows by ~146 lines per day of updates); silver reads only the latest version of each file |
+| NOAA-5 | Gaps in the daily series; latest day lags the run date | recoverable | 0 missing days in all 11 series; data ends 2026-11-20 on the 2026-11-22 run and 2026-11-27 on the 2026-11-29 run | `noaa_date_gaps` check logs any gap; silver must hold one value per in-scope region x day in bronze (critical, passes: 67,925 = 67,925) |
 
 ## EIA prices and storage
 
@@ -99,19 +102,20 @@ fresh scratch schema with the same counts: 206 events, 1,138 markets, 13,778 dai
 ## Shared weekly calendar (Sravana)
 
 Checks: `quality/calendar_checks.py`, run automatically after `silver/jobs/calendar_build.py`.
-Results below are from the first load into the shared database on 2026-11-29 (run by Shanmukh
-after refreshing EIA, CFTC and NOAA): 884 weeks, 2010-01-01 to 2026-12-04, all three critical
-checks pass. That run still included the unfinished week 2026-12-04; from the next run the
-calendar ends at the last finished week and removes that row (CAL-6).
+First load into the shared database on 2026-11-29 (run by Shanmukh after refreshing EIA, CFTC
+and NOAA): 884 weeks, including the unfinished week 2026-12-04. The fixed job, which ends at the
+last finished week, was re-run the same day and removed that row. Results below are from the
+frozen data (883 weeks, 2010-01-01 to 2026-11-27), re-checked read-only on 2026-12-05 with
+`uv run python quality/calendar_checks.py`: all three critical checks pass.
 
 | ID | Check / issue | Severity | Result | Handling |
 |---|---|---|---|---|
 | CAL-1 | Look-ahead: a week must only "know" data released by its close (Fri 2:30 PM ET) | critical | 0 weeks know a storage week released after the close or a CFTC report released at or after it | EIA storage (10:30 AM) counts on its release day; CFTC (3:30 PM Friday) only from the next day, so a week normally knows the previous Tuesday's report, not its own |
-| CAL-2 | Weeks are contiguous Saturday..Friday weeks from 2010-01-01 | critical | 884 weeks, all Fridays, 0 gaps | A gap or non-Friday week stops the job; the table also has CHECK constraints |
-| CAL-3 | Known CFTC report is older than usual | recoverable | 848 weeks at 10 days; 36 longer: 2013, 2018-19 and 2025 shutdowns (up to 52 days), the 2023 outage, 5 holiday weeks at 11 days, and the unfinished week 2026-12-04 | Kept: during a shutdown the newest public report really was weeks old. Gold joins on `known_cftc_report`, never on the report of the same week |
-| CAL-4 | Known storage week is older than usual | recoverable | 881 weeks at 7 days; 2 at 14 days: 2025-12-26 (EIA published the 2025-12-19 week on Mon 2025-12-29) and the unfinished week 2026-12-04 | Kept as the schedule says; the `calendar_known_lag` check lists these after every load |
+| CAL-2 | Weeks are contiguous Saturday..Friday weeks from 2010-01-01 | critical | 883 weeks, all Fridays, 0 gaps | A gap or non-Friday week stops the job; the table also has CHECK constraints |
+| CAL-3 | Known CFTC report is older than usual | recoverable | 848 weeks at 10 days; 35 longer: 5 holiday weeks at 11 days, the 2013 shutdown (5 weeks, up to 31 days), the 2018-19 shutdown (9 weeks, up to 45), the 2023 outage (5 weeks, up to 31) and the 2025 shutdown (11 weeks, up to 52 days on 2025-11-14 and 2025-11-21). In 17 of these weeks no new report became public at all | Kept: during a shutdown the newest public report really was weeks old. Gold joins on `known_cftc_report`, never on the report of the same week |
+| CAL-4 | Known storage week is older than usual | recoverable | 881 weeks at 7 days; 1 at 14 days: 2025-12-26 (EIA published the 2025-12-19 week on Mon 2025-12-29) | Kept as the schedule says; the `calendar_known_lag` check lists these after every load |
 | CAL-5 | NOAA weather has no release date in the data | recoverable (design) | Live 2026 files checked 2026-11-29: last modified 08:07 UTC (~3 AM ET) with data through 2026-11-27 | `weather_release_date_est` = week_ending + 2 and `known_weather_through` = week_ending - 2. One observation of the lag, so it is an estimate; matches NOAA-5 (data ending 2 days before the run) |
-| CAL-6 | Coverage: weeks with no storage week, CFTC report or price day loaded | recoverable | 2 weeks without storage, 2 without a CFTC report, 1 without a price day (2026-12-04). All are the latest weeks, whose reports were not out yet on 2026-11-29 | Kept with NULLs, never filled in; the next run fills them once the sources publish. The unfinished week 2026-12-04 is removed from the next run on |
+| CAL-6 | Coverage: weeks with no storage week, CFTC report or price day loaded | recoverable | 1 week without storage and 1 without a CFTC report (both 2026-11-27, the latest week, whose reports were not out yet on 2026-11-29); 0 without a price day. The unfinished week 2026-12-04 from the first load was removed | Kept with NULLs, never filled in; the next run fills them once the sources publish |
 
 ## Weekly serving table `gold.weekly_natgas` (Shanmukh)
 
