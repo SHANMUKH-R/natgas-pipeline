@@ -1,21 +1,29 @@
 """Question 4: did Kalshi and Polymarket odds move before prices in 2026, and how accurate?
 
-Owner: Rohan. Reads the prediction-market gold tables and the front-month futures (read-only),
-prints the tables used in the final report, and writes two charts to analysis/figures/.
+Owner: Rohan. Reads the prediction-market gold tables (read-only), prints the tables used in
+the final report, and writes two charts to analysis/figures/.
 
     uv run --with matplotlib python analysis/q4_prediction_markets.py
 
 Inputs (see the header comments of the table definitions for each column):
     gold.pm_forecast              gold/tables/pm_forecast.sql
-    gold.pm_implied_price         gold/tables/pm_implied_price.sql
-    silver.stooq_ng_futures_daily silver/tables/stooq_ng_futures_daily.sql
+    gold.pm_implied_price         gold/tables/pm_implied_price.sql (its futures_close comes
+                                  from silver.stooq_ng_futures_daily)
 
 Sections:
     1. Accuracy: mean Brier score by platform and horizon (traded, not a first point, priced at
-       most 2 days before the horizon; quality log PM-19 and PM-20).
+       most 2 days before the horizon; quality log PM-19 and PM-20), with the number of markets
+       and of events (months) behind each figure. Then Polymarket on the same markets at 1, 3
+       and 7 days: most Polymarket markets only have 1- and 3-day rows, so the overall table
+       compares different markets across horizons.
     2. Accuracy near the price: the same for Kalshi markets whose strike is within $0.25 of the
-       futures close on the forecast day. Far strikes are easy to call.
-    3. Calibration: ten bins of prob_yes against the share that resolved Yes.
+       market's own implied median (gold.pm_implied_price, same event and price_date). Far
+       strikes are easy to call. The front-month futures close is not used here: 7 and 14 days
+       before the close it is the expiring contract, not the one the event settles on (FUT-7;
+       settling_contract is FALSE on those rows). Rows with no implied median are left out.
+       The near-strike Brier is also printed per event, to show the spread between months.
+    3. Calibration: ten bins of prob_yes against the share that resolved Yes, and the
+       Polymarket prices sitting at 0.50 in the 0.4-0.5 bin.
     4. Expectation against outcome: Kalshi implied month-end price minus the settlement price.
     5. Lead or lag: daily change in the implied price against the daily change in futures.
 
@@ -35,7 +43,7 @@ FIG_DIR = REPO_ROOT / "analysis" / "figures"
 
 # Filters named in the quality log: PM-19 (stale prices) and PM-20 (first points, untraded).
 MAX_DAYS_STALE = 2
-NEAR_STRIKE = 0.25  # dollars between the strike and the futures close
+NEAR_STRIKE = 0.25  # dollars between the strike and the market's implied median
 HORIZONS = [1, 3, 7, 14]
 LAGS = range(-3, 4)
 
@@ -68,20 +76,15 @@ def query(conn, sql: str) -> pd.DataFrame:
         return pd.DataFrame(cur.fetchall(), columns=cols)
 
 
-# Forecast rows used for accuracy, with the front-month futures close on the forecast day
-# (last trading day on or before price_date).
+# Forecast rows used for accuracy, with the Kalshi event's implied median on the forecast day
+# (NULL for Polymarket, and for Kalshi days whose ladder does not cross 0.50 exactly once).
 FORECAST_SQL = f"""
-SELECT f.platform, f.market_id, f.rule_type, f.direction, f.threshold, f.horizon_days,
-       f.price_date, f.prob_yes::float AS prob_yes, f.outcome, f.brier::float AS brier,
-       fut.close_price::float AS futures_close
+SELECT f.platform, f.market_id, f.event_id, f.rule_type, f.direction, f.threshold,
+       f.horizon_days, f.price_date, f.prob_yes::float AS prob_yes, f.outcome,
+       f.brier::float AS brier, ip.implied_median::float AS implied_median
 FROM gold.pm_forecast AS f
-LEFT JOIN LATERAL (
-    SELECT s.close_price
-    FROM silver.stooq_ng_futures_daily AS s
-    WHERE s.trade_date <= f.price_date
-    ORDER BY s.trade_date DESC
-    LIMIT 1
-) AS fut ON TRUE
+LEFT JOIN gold.pm_implied_price AS ip
+    ON ip.event_id = f.event_id AND ip.price_date = f.price_date
 WHERE f.traded AND NOT f.first_point AND f.days_stale <= {MAX_DAYS_STALE}
 """
 
@@ -96,7 +99,8 @@ ORDER BY event_id, price_date
 
 
 def accuracy_table(df: pd.DataFrame) -> pd.DataFrame:
-    """Mean Brier and n by platform and horizon. base_rate_brier = always guessing the share
+    """Mean Brier and n by platform and horizon. n counts markets, n_events the events
+    (months, or Polymarket events) they belong to. base_rate_brier = always guessing the share
     of Yes in that group (lower Brier is better; a forecast should beat this)."""
     rows = []
     for (platform, h), g in df.groupby(["platform", "horizon_days"]):
@@ -106,6 +110,7 @@ def accuracy_table(df: pd.DataFrame) -> pd.DataFrame:
                 "platform": platform,
                 "horizon_days": h,
                 "n": len(g),
+                "n_events": g["event_id"].nunique(),
                 "mean_brier": g["brier"].mean(),
                 "share_yes": share_yes,
                 "base_rate_brier": share_yes * (1 - share_yes),
@@ -175,7 +180,8 @@ def style_axes(ax) -> None:
         ax.spines[side].set_visible(False)
 
 
-def plot_calibration(cal: pd.DataFrame, path: Path) -> None:
+def plot_calibration(cal: pd.DataFrame, path: Path, note: str) -> None:
+    """note: the extra source-note line about the Polymarket prices sitting at 0.50."""
     import matplotlib
 
     matplotlib.use("Agg")
@@ -217,11 +223,12 @@ def plot_calibration(cal: pd.DataFrame, path: Path) -> None:
         0.01,
         0.01,
         "Source: gold.pm_forecast; traded markets, not a first point, priced at "
-        "most 2 days before the horizon; 1, 3, 7 and 14 days pooled.",
+        "most 2 days before the horizon; 1, 3, 7 and 14 days pooled.\n" + note,
         fontsize=14,
         color="#555555",
+        linespacing=1.4,
     )
-    fig.tight_layout(rect=(0, 0.03, 1, 1))
+    fig.tight_layout(rect=(0, 0.06, 1, 1))
     fig.savefig(path)
     plt.close(fig)
 
@@ -299,13 +306,11 @@ def calibration_title(cal: pd.DataFrame) -> str:
 
 
 def lead_lag_title(ll: pd.DataFrame) -> str:
-    """The finding: the same-day correlation against the largest one with Kalshi moving first."""
+    """The finding. Kalshi's daily price and the futures close are stamped at different times
+    of day, so the data cannot say who moved first within a day: only that there is no lead of
+    a day or more."""
     same = ll.loc[ll["lag_days"] == 0, "corr"].iloc[0]
-    ahead = ll.loc[ll["lag_days"] > 0, "corr"]
-    return (
-        f"Kalshi moves with futures on the same day ({same:.2f}), "
-        f"not before them (at most {ahead.abs().max():.2f})"
-    )
+    return f"Kalshi moves with futures on the same day ({same:.2f}), with no lead of a day or more"
 
 
 def main() -> None:
@@ -321,27 +326,64 @@ def main() -> None:
     overall = accuracy_table(fc)
     print(overall.round(3).to_string(index=False))
 
-    near = fc[
-        (fc["platform"] == "kalshi")
-        & fc["threshold"].notna()
-        & fc["futures_close"].notna()
-        & ((fc["threshold"].astype(float) - fc["futures_close"]).abs() <= NEAR_STRIKE)
+    poly = fc[fc["platform"] == "polymarket"]
+    same_horizons = [1, 3, 7]
+    has_all = poly[poly["horizon_days"].isin(same_horizons)].groupby("market_id")["horizon_days"]
+    same_markets = has_all.nunique()[lambda n: n == len(same_horizons)].index
+    same = poly[poly["market_id"].isin(same_markets) & poly["horizon_days"].isin(same_horizons)]
+    same_table = accuracy_table(same).rename(columns={"horizon_days": "horizon", "n": "n_rows"})
+    same_table["n_markets"] = same.groupby("horizon_days")["market_id"].nunique().to_numpy()
+    print(
+        f"\nPolymarket on the same {len(same_markets)} markets at 1, 3 and 7 days "
+        f"(of {poly['market_id'].nunique()} Polymarket markets in the table above)"
+    )
+    print(
+        same_table[["horizon", "n_rows", "n_markets", "mean_brier", "base_rate_brier"]]
+        .rename(columns={"n_rows": "n"})
+        .round(3)
+        .to_string(index=False)
+    )
+
+    kalshi = fc[fc["platform"] == "kalshi"]
+    near = kalshi[
+        kalshi["threshold"].notna()
+        & kalshi["implied_median"].notna()
+        & ((kalshi["threshold"].astype(float) - kalshi["implied_median"]).abs() <= NEAR_STRIKE)
     ]
-    kalshi_all = accuracy_table(fc[fc["platform"] == "kalshi"])
+    kalshi_all = accuracy_table(kalshi)
     kalshi_near = accuracy_table(near)
-    side = kalshi_all[["horizon_days", "n", "mean_brier"]].merge(
-        kalshi_near[["horizon_days", "n", "mean_brier", "base_rate_brier"]],
+    side = kalshi_all[["horizon_days", "n", "n_events", "mean_brier"]].merge(
+        kalshi_near[["horizon_days", "n", "n_events", "mean_brier", "base_rate_brier"]],
         on="horizon_days",
         how="left",
         suffixes=("_all", "_near"),
     )
-    print(f"\n2. Kalshi: all strikes vs strikes within ${NEAR_STRIKE:.2f} of the futures close")
+    print(
+        f"\n2. Kalshi: all strikes vs strike within ${NEAR_STRIKE:.2f} of the market's implied "
+        "median"
+    )
     print(side.round(3).to_string(index=False))
+    per_event = (
+        near.groupby(["horizon_days", "event_id"])
+        .agg(n=("brier", "size"), mean_brier=("brier", "mean"))
+        .reset_index()
+    )
+    print("\nNear-strike Brier per event (month)")
+    print(per_event.round(3).to_string(index=False))
 
     print("\n3. Calibration (all horizons pooled)")
     cal = calibration_table(fc)
     print(
         cal[["platform", "prob_yes", "n", "mean_prob", "share_yes"]].round(3).to_string(index=False)
+    )
+    # Kept in the table and chart; the chart's source note says how many sit at exactly 0.50.
+    mid = poly[(poly["prob_yes"] > 0.4) & (poly["prob_yes"] <= 0.5)]
+    at_half = int((mid["prob_yes"] == 0.5).sum())
+    print(
+        f"\nPolymarket rows with prob_yes in (0.4, 0.5]: {len(mid)}; exactly 0.50: "
+        f"{at_half}; between 0.495 and 0.505: "
+        f"{mid['prob_yes'].between(0.495, 0.505).sum()}; share resolved Yes: "
+        f"{mid['outcome'].mean():.1%}"
     )
 
     print("\n4. Kalshi implied month-end price minus settlement price (settled events)")
@@ -371,7 +413,11 @@ def main() -> None:
     print(ll.round(3).to_string(index=False))
 
     FIG_DIR.mkdir(parents=True, exist_ok=True)
-    plot_calibration(cal, FIG_DIR / "q4_calibration.png")
+    cal_note = (
+        f"Polymarket 40-50% bin: {at_half} of its {len(mid)} forecasts sit at exactly 0.50; "
+        f"{mid['outcome'].mean():.0%} of the {len(mid)} resolved Yes."
+    )
+    plot_calibration(cal, FIG_DIR / "q4_calibration.png", cal_note)
     plot_lead_lag(ll, FIG_DIR / "q4_lead_lag.png")
     print(f"\nCharts written to {FIG_DIR.relative_to(REPO_ROOT)}/")
 
