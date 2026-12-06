@@ -4,8 +4,11 @@ repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v5.0.0
     hooks:
+      # dashboard/vendor/ is a third-party library copied in unchanged, so it is not reformatted
       - id: trailing-whitespace
+        exclude: ^dashboard/vendor/
       - id: end-of-file-fixer
+        exclude: ^dashboard/vendor/
       - id: check-yaml
       - id: check-toml
       - id: check-merge-conflict
