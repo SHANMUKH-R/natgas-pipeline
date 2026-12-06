@@ -1,0 +1,67 @@
+name: site
+
+# Rebuilds the project site. Exports a fresh snapshot from the serving tables (read-only) and
+# publishes the site files to the `site` branch, which the static host deploys. `main` is never
+# written to, and the `site` branch holds one commit, so the snapshots do not pile up in history.
+#
+# Off until it is switched on: set the repository variable PUBLISH_SITE to 'true' and add the
+# SITE_PG* secrets, the connection values of a read-only database login
+# (Settings -> Secrets and variables -> Actions).
+
+on:
+  schedule:
+    - cron: "30 23 * * *" # every day at 23:30 UTC, two hours after the database refresh starts
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "dashboard/**"
+      - "quality/quality_log.md"
+
+concurrency:
+  group: site
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    if: vars.PUBLISH_SITE == 'true'
+    env:
+      PGHOST: ${{ secrets.SITE_PGHOST }}
+      PGPORT: ${{ secrets.SITE_PGPORT }}
+      PGDATABASE: ${{ secrets.SITE_PGDATABASE }}
+      PGUSER: ${{ secrets.SITE_PGUSER }}
+      PGPASSWORD: ${{ secrets.SITE_PGPASSWORD }}
+      PGSSLMODE: require
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+
+      - name: Install locked dependencies
+        run: uv sync --locked
+
+      - name: Export the snapshot from the serving tables
+        run: uv run python dashboard/export_snapshot.py
+
+      - name: Collect the site files
+        run: |
+          mkdir _site
+          cp -R dashboard/index.html dashboard/app.mjs dashboard/site.css \
+            dashboard/lib dashboard/pages dashboard/vendor dashboard/snapshot _site/
+
+      - name: Publish to the site branch
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          cd _site
+          git init -q -b site
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Site build $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force \
+            "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" site
