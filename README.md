@@ -105,9 +105,11 @@ Run with `uv run --with matplotlib python analysis/<file>.py`. Charts are writte
 
 | Run | What it answers |
 |-----|-----------------|
+| `analysis/q1_storage_weather.py` | Question 1: how much of the weekly price change goes with storage surprises and weather |
 | `analysis/q2_speculation.py` | Question 2, the numbers: do hedge funds move before or after the price |
 | `analysis/q2_chart.py` | Question 2, chart of position changes against price moves at each lag |
 | `analysis/q2_event_chart.py` | Question 2, price and fund positions through the January 2026 spike |
+| `analysis/q3_cold_snaps.py` | Question 3: prices and fund positions in cold-snap weeks against other winter weeks |
 | `analysis/q4_prediction_markets.py` | Question 4: how accurate Kalshi and Polymarket were, and whether they moved before futures |
 | `analysis/calendar_release_lags.py` | How old the newest public positions report was each week |
 
